@@ -1,5 +1,7 @@
 # Argentum
 
+<img src="assets/branding/argentum-logo.svg" alt="Argentum logo" width="128" height="128">
+
 Custom Chromium-based browser built as a rebase-friendly downstream layer on top of [`ungoogled-chromium`](https://github.com/ungoogled-software/ungoogled-chromium).
 
 ## Principles
@@ -24,6 +26,10 @@ Query [docs/argentum/rebasing.md](docs/argentum/rebasing.md) for syncing `master
 ## Building
 
 Argentum currently builds with the inherited `ungoogled-chromium` pipeline. Query [docs/argentum/building.md](docs/argentum/building.md) for build entry points, config files, and notes.
+
+## Branding
+
+Query [docs/argentum/branding.md](docs/argentum/branding.md) for the canonical logo assets, color palette, and build icon injection script.
 
 ## Contributing
 

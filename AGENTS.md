@@ -28,6 +28,10 @@ Query [docs/argentum/rebasing.md](docs/argentum/rebasing.md) when syncing `maste
 
 Query [docs/argentum/contributing.md](docs/argentum/contributing.md) for local validation commands (`validate_config.py`, `check_all_code.sh`, `validate_patches.py`) and PR/branch conventions.
 
+## Branding
+
+Query [docs/argentum/branding.md](docs/argentum/branding.md) for logo assets (`assets/branding/`), palette, and `scripts/apply_branding.py`.
+
 ## Markdown & Skill Authoring
 
 Query [.agents/skills/skills-framework/SKILL.md](.agents/skills/skills-framework/SKILL.md) for the entity model and directives governing markdown files in this repository.
