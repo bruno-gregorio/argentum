@@ -1,30 +1,15 @@
 # Support
 
-**Before you submit feedback, please ensure you have tried the following**: 
+## Before Opening an Issue
 
-* Read the [FAQ](https://ungoogled-software.github.io/ungoogled-chromium-wiki/faq)
-* If you are using a build for an officially-supported platform ([see the list here](docs/platforms.md)), then please refer to the [Platform-specific Support](#platform-specific-support) section first.
-* Check if your feedback already exists in the [Issue Tracker](https://github.com/ungoogled-software/ungoogled-chromium/issues) (make sure to search closed issues and use search filters, as applicable)
-* If this is a problem, ensure it does *not* occur with regular Chromium or Google Chrome. If it does, then this is *not* a problem with ungoogled-chromium. Instead, please submit your feedback to the [Chromium bug tracker](https://bugs.chromium.org/p/chromium/issues/list) or Google.
-* Read the documentation under [docs/](docs/)
+Please check the following before submitting a bug report or question:
 
-There are a few channels for support:
+1. Read the Argentum documentation in [`docs/argentum/`](docs/argentum/) and the inherited upstream reference docs (especially [`docs/flags.md`](docs/flags.md) and [`docs/default_settings.md`](docs/default_settings.md)).
+2. Search existing open and closed issues on the [Argentum Issue Tracker](https://github.com/bruno-gregorio/argentum/issues).
+3. Check whether the behavior reproduces in upstream `ungoogled-chromium` or vanilla Chromium so the issue can be routed to the right project.
 
-* An issue tracker. Issue trackers are the main hubs for discussions and development activity, and thus the primary means of support. They includes problems, suggestions, and questions. If you are using a build for an officially-supported platform ([see the list here](docs/platforms.md)), then please refer to the [Platform-specific Support](#platform-specific-support) section to find its issue tracker. Otherwise, please use [the main issue tracker](https://github.com/ungoogled-software/ungoogled-chromium/issues). 
-* A chat room. There are two options available:
-    * [Gitter](https://gitter.im/ungoogled-software/Lobby). It can use your GitHub account as an identity.
-    * Matrix.org at [#ungoogled-chromium:matrix.org](https://matrix.to/#/#ungoogled-chromium:matrix.org). It has a bidirectional connection with Gitter.
+## Where to Report Issues
 
-## Platform-specific Support
-
-For officially-supported platforms, **please visit their issue trackers before using the issue tracker in this repository**:
-
-* Android: [Issue tracker](https://github.com/ungoogled-software/ungoogled-chromium-android/issues)
-* Arch Linux and derivatives (e.g. Manjaro): [Issue tracker](https://github.com/ungoogled-software/ungoogled-chromium-archlinux/issues)
-* Debian & Ubuntu: [Issue tracker](https://github.com/ungoogled-software/ungoogled-chromium-debian/issues)
-* Fedora & CentOS: [Issue tracker](https://github.com/ungoogled-software/ungoogled-chromium-fedora/issues)
-* Flatpak: [Issue tracker](https://github.com/ungoogled-software/ungoogled-chromium-flatpak/issues)
-* Gentoo ([@PF4Public](https://github.com/PF4Public)'s overlay): [Issue tracker](https://github.com/PF4Public/gentoo-overlay/issues?q=is%3Aissue++ungoogled-chromium+)
-* macOS: [Issue tracker](https://github.com/ungoogled-software/ungoogled-chromium-macos/issues)
-* Portable Linux: [Issue tracker](https://github.com/ungoogled-software/ungoogled-chromium-portablelinux/issues)
-* Windows: [Issue tracker](https://github.com/ungoogled-software/ungoogled-chromium-windows/issues)
+- **Argentum-specific bugs, documentation, and feature ideas**: Open an issue in the [Argentum Issue Tracker](https://github.com/bruno-gregorio/argentum/issues).
+- **Inherited `ungoogled-chromium` behavior or questions**: Consult the [ungoogled-chromium FAQ](https://ungoogled-software.github.io/ungoogled-chromium-wiki/faq) and the [ungoogled-chromium Issue Tracker](https://github.com/ungoogled-software/ungoogled-chromium/issues).
+- **Vanilla Chromium bugs**: Report upstream issues on the [Chromium Issue Tracker](https://issues.chromium.org/).
