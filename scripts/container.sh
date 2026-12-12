@@ -13,6 +13,7 @@ Commands:
   build             Build the Ubuntu 24.04 build container image from Containerfile
   shell             Start an interactive bash shell in /workspace
   run [--] <cmd..>  Run a command inside the build container in /workspace
+  appimage [args]   Package build/src/out/Default into an Argentum AppImage
 
 Environment variables:
   CONTAINER_ENGINE  Container CLI to use (default: podman; e.g. docker)
@@ -83,6 +84,10 @@ case "$1" in
             exit 1
         fi
         run_container 0 "$@"
+        ;;
+    appimage)
+        shift
+        run_container 0 uv run ./scripts/package_appimage.py "$@"
         ;;
     -h|--help|help)
         usage

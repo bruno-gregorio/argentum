@@ -36,7 +36,7 @@ Query [docs/argentum/contributing.md](docs/argentum/contributing.md) for local v
 
 ## Build Environment
 
-Query [docs/argentum/environment.md](docs/argentum/environment.md) for `uv` usage and the Podman Ubuntu 24.04 build container (`Containerfile`, `scripts/container.sh`).
+Query [docs/argentum/environment.md](docs/argentum/environment.md) for `uv` usage, the Podman Ubuntu 24.04 build container (`Containerfile`, `scripts/container.sh`), and AppImage packaging (`scripts/package_appimage.py`).
 
 ## Branding
 
