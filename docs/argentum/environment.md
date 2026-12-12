@@ -11,8 +11,9 @@ Standardized Python (`uv`) and Ubuntu 24.04 Podman container configuration for r
 ## Files
 
 - [`pyproject.toml`](../../pyproject.toml) and [`uv.lock`](../../uv.lock) — Locked Python 3.10 toolchain and dependencies for `utils/`, `devutils/`, and `scripts/`.
-- [`Containerfile`](../../Containerfile) and [`.containerignore`](../../.containerignore) — Reproducible Ubuntu 24.04 image with Clang/LLVM, Ninja, Quilt, Chromium dev libraries, AppImage tools (`patchelf`, `squashfs-tools`, `fuse3`, `libfuse2t64`, pre-extracted `appimagetool` `1.9.1` at `/opt/appimagetool`), `uv`, and a pre-synced virtualenv at `/opt/argentum-venv`.
-- [`scripts/container.sh`](../../scripts/container.sh) — Podman wrapper (`build`, `shell`, `run`, `appimage`) handling rootless `--userns=keep-id` and SELinux `:Z` bind-mount labels automatically.
+- [`Containerfile`](../../Containerfile) and [`.containerignore`](../../.containerignore) — Reproducible Ubuntu 24.04 image with Clang/LLVM, Ninja, Quilt, Node.js 24 (`typescript`, `esbuild`), Go, Chromium dev libraries, AppImage tools (`patchelf`, `squashfs-tools`, `fuse3`, `libfuse2t64`, pre-extracted `appimagetool` `1.9.1` at `/opt/appimagetool`), `uv`, and a pre-synced virtualenv at `/opt/argentum-venv`.
+- [`scripts/container.sh`](../../scripts/container.sh) — Podman wrapper (`build`, `shell`, `run`, `build-browser`, `appimage`) handling rootless `--userns=keep-id`, SELinux `:Z` labels, and resource limits (`ARGENTUM_CPUS`, `ARGENTUM_MEMORY`, `ARGENTUM_MEMORY_SWAP`, `ARGENTUM_CPU_SHARES`).
+- [`scripts/build_linux.py`](../../scripts/build_linux.py) — Resumable, throttled Linux Chromium + branding + AppImage build pipeline.
 - [`scripts/package_appimage.py`](../../scripts/package_appimage.py) — Packages an unpacked Chromium output directory into an Argentum `.AppImage`.
 
 ## Steps
@@ -41,7 +42,13 @@ Standardized Python (`uv`) and Ubuntu 24.04 Podman container configuration for r
    ./scripts/container.sh shell
    ```
 
-5. **Package a built Chromium tree into an AppImage**:
+5. **Build Chromium and package the AppImage inside the container**:
+
+   ```sh
+   ./scripts/container.sh build-browser
+   ```
+
+6. **Package an already-built Chromium tree into an AppImage**:
 
    ```sh
    ./scripts/container.sh appimage

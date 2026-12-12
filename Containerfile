@@ -143,6 +143,34 @@ RUN curl -fsSL "https://github.com/AppImage/type2-runtime/releases/download/cont
     && echo "${APPIMAGE_RUNTIME_SHA256}  /opt/appimagetool/runtime-x86_64" | sha256sum -c - \
     && chmod 0644 /opt/appimagetool/runtime-x86_64
 
+# Additional Chromium Linux build tools and Node.js 24 (layered after base apt cache)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gnupg \
+    golang-go \
+    clang-format \
+    rsync \
+    gsettings-desktop-schemas-dev \
+    qtbase5-dev \
+    libusb-1.0-0-dev \
+    libxt-dev \
+    libegl1-mesa-dev \
+    libxcb-dri3-dev \
+    xcb-proto \
+    python3-xcbgen \
+    && mkdir -p /etc/apt/keyrings \
+    && curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_24.x nodistro main" > /etc/apt/sources.list.d/nodesource.list \
+    && apt-get update && apt-get install -y --no-install-recommends nodejs \
+    && npm install -g --allow-scripts=esbuild typescript esbuild \
+    && { [ -e /usr/bin/esbuild ] || ln -s "$(command -v esbuild)" /usr/bin/esbuild; } \
+    && { [ -e /usr/bin/tsc ] || ln -s "$(command -v tsc)" /usr/bin/tsc; } \
+    && mkdir -p /usr/lib/node_modules \
+    && if [ ! -e /usr/lib/node_modules/esbuild ]; then ln -s "$(npm root -g)/esbuild" /usr/lib/node_modules/esbuild; fi \
+    && rm -rf /var/lib/apt/lists/* /root/.npm
+
+ENV GOPATH=/tmp/go \
+    GOCACHE=/tmp/go-build-cache
+
 WORKDIR /workspace
 CMD ["/bin/bash"]
 

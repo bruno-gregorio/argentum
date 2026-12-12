@@ -1,0 +1,3 @@
+is_official_build=true
+use_thin_lto=true
+
