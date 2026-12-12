@@ -1,0 +1,10 @@
+linux/use-oauth2-client-switches-as-default.patch
+linux/fix-compiling-on-arm64.patch
+linux/chromium-138-drop-nodejs-version-check.patch
+linux/chromium-147-rust-1.95-bytemuck.patch
+linux/chromium-153-hermetic-python.patch
+linux/chromium-155-use-system-esbuild.patch
+linux/chromium-157-typescript.patch
+linux/chromium-158-isolatedDeclarations.patch
+linux/chromium-158-revert-gn-check-includes.patch
+

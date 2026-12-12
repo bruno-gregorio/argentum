@@ -13,11 +13,16 @@ Commands:
   build             Build the Ubuntu 24.04 build container image from Containerfile
   shell             Start an interactive bash shell in /workspace
   run [--] <cmd..>  Run a command inside the build container in /workspace
+  build-browser     Run the full Linux Chromium + branding + AppImage build pipeline
   appimage [args]   Package build/src/out/Default into an Argentum AppImage
 
 Environment variables:
-  CONTAINER_ENGINE  Container CLI to use (default: podman; e.g. docker)
-  ARGENTUM_IMAGE    Target image tag (default: localhost/argentum-build:ubuntu24.04)
+  CONTAINER_ENGINE      Container CLI to use (default: podman; e.g. docker)
+  ARGENTUM_IMAGE        Target image tag (default: localhost/argentum-build:ubuntu24.04)
+  ARGENTUM_CPUS         Optional CPU quota limit (e.g. 4)
+  ARGENTUM_MEMORY       Optional RAM limit (e.g. 14g)
+  ARGENTUM_MEMORY_SWAP  Optional memory+swap limit (e.g. 22g)
+  ARGENTUM_CPU_SHARES   Optional relative CPU weight (e.g. 128)
 EOF
 }
 
@@ -40,6 +45,19 @@ run_container() {
 
     if [ "$(basename "$CONTAINER_ENGINE")" = "podman" ]; then
         engine_args+=(--userns=keep-id)
+    fi
+
+    if [ -n "${ARGENTUM_CPUS:-}" ]; then
+        engine_args+=(--cpus="$ARGENTUM_CPUS")
+    fi
+    if [ -n "${ARGENTUM_MEMORY:-}" ]; then
+        engine_args+=(--memory="$ARGENTUM_MEMORY")
+    fi
+    if [ -n "${ARGENTUM_MEMORY_SWAP:-}" ]; then
+        engine_args+=(--memory-swap="$ARGENTUM_MEMORY_SWAP")
+    fi
+    if [ -n "${ARGENTUM_CPU_SHARES:-}" ]; then
+        engine_args+=(--cpu-shares="$ARGENTUM_CPU_SHARES")
     fi
 
     engine_args+=(
@@ -84,6 +102,10 @@ case "$1" in
             exit 1
         fi
         run_container 0 "$@"
+        ;;
+    build-browser)
+        shift
+        run_container 0 uv run ./scripts/build_linux.py "$@"
         ;;
     appimage)
         shift

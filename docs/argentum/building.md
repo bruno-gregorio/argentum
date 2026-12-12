@@ -6,11 +6,18 @@ Argentum currently builds with the inherited `ungoogled-chromium` pipeline witho
 
 - [`chromium_version.txt`](../../chromium_version.txt) — Target Chromium version.
 - [`revision.txt`](../../revision.txt) — Upstream `ungoogled-chromium` revision.
-- [`flags.gn`](../../flags.gn) — Shared baseline GN flags (supplement with platform-specific flags as needed).
+- [`flags.gn`](../../flags.gn) — Shared baseline GN flags (supplemented by [`argentum/config/flags.linux.gn`](../../argentum/config/flags.linux.gn) on Linux).
 
 ## Build Procedure
 
-Query [Upstream Building Guide](../building.md) for the step-by-step commands to download Chromium, prune binaries, apply patches, substitute domains, bootstrap GN, and compile with Ninja.
+Query [Upstream Building Guide](../building.md) for the manual step-by-step Chromium build commands, or use the automated Linux pipeline in [`scripts/build_linux.py`](../../scripts/build_linux.py):
+
+1. **Run a full throttled Linux build inside the container** (downloads sources, applies upstream + [`argentum/patches/`](../../argentum/patches/), injects branding, compiles `chrome`, and packages the AppImage):
+
+   ```sh
+   ARGENTUM_CPUS=4 ARGENTUM_MEMORY=14g ARGENTUM_MEMORY_SWAP=22g ARGENTUM_CPU_SHARES=128 \
+     ./scripts/container.sh build-browser --jobs 4 --load-limit 4
+   ```
 
 ## Build Environment
 
