@@ -12,6 +12,11 @@ Agent instructions for Argentum, a downstream fork of [`ungoogled-chromium`](htt
 - Place Argentum docs in `docs/argentum/` and layer future patches/config additively after upstream patches.
 - Keep feature-branch commits small, atomic, and separated by concern, and register new squashable branches in `docs/argentum/rebasing.md`.
 
+## Environment Rules
+
+- Run all Python scripts, tests, linters, and tools through `uv` (`uv run ...`), never raw `python`, `python3`, or `pip`.
+- Target the Ubuntu 24.04 Podman build container (`scripts/container.sh`) for consistent Linux builds.
+
 ## Base Version
 
 - [`chromium_version.txt`](chromium_version.txt) — Target Chromium version.
@@ -28,6 +33,10 @@ Query [docs/argentum/rebasing.md](docs/argentum/rebasing.md) for the `master`/`m
 ## Validation & Contributing
 
 Query [docs/argentum/contributing.md](docs/argentum/contributing.md) for local validation commands (`validate_config.py`, `check_all_code.sh`, `validate_patches.py`) and PR/branch conventions.
+
+## Build Environment
+
+Query [docs/argentum/environment.md](docs/argentum/environment.md) for `uv` usage and the Podman Ubuntu 24.04 build container (`Containerfile`, `scripts/container.sh`).
 
 ## Branding
 

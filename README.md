@@ -27,6 +27,10 @@ Query [docs/argentum/rebasing.md](docs/argentum/rebasing.md) for the `master`/`m
 
 Argentum currently builds with the inherited `ungoogled-chromium` pipeline. Query [docs/argentum/building.md](docs/argentum/building.md) for build entry points, config files, and notes.
 
+## Build Environment
+
+Query [docs/argentum/environment.md](docs/argentum/environment.md) for standardized Python execution via `uv` and the reproducible Ubuntu 24.04 Podman build container.
+
 ## Branding
 
 Query [docs/argentum/branding.md](docs/argentum/branding.md) for the canonical logo assets, color palette, and build icon injection script.

@@ -12,6 +12,10 @@ Argentum currently builds with the inherited `ungoogled-chromium` pipeline witho
 
 Query [Upstream Building Guide](../building.md) for the step-by-step commands to download Chromium, prune binaries, apply patches, substitute domains, bootstrap GN, and compile with Ninja.
 
+## Build Environment
+
+Query [environment.md](environment.md) for the `uv` Python workflow and the Ubuntu 24.04 Podman container used for Linux builds.
+
 ## Platform Packaging
 
 Query [Upstream Platform Repositories](../platforms.md) for OS-specific build flags, patches, and packaging scripts not included in this base repository.
