@@ -294,6 +294,21 @@ def setup_toolchain(src_dir: Path, rust_env: dict[str, str], jobs: int, low_prio
 
 def gn_gen(src_dir: Path, out_dir: Path, rust_env: dict[str, str], jobs: int, low_priority: bool) -> None:
     print("[stage 8/8] Bootstrapping GN and generating Ninja files...")
+    gn_env = rust_env.copy()
+    clang_bin = src_dir / "third_party" / "llvm-build" / "Release+Asserts" / "bin"
+    clang_cc = clang_bin / "clang"
+    clang_cxx = clang_bin / "clang++"
+    resource_dir = subprocess.check_output([str(clang_cc), "--print-resource-dir"], text=True).strip()
+    gn_env["CC"] = str(clang_cc)
+    gn_env["CXX"] = str(clang_cxx)
+    gn_env["LD"] = str(clang_cxx)
+    gn_env["AR"] = str(clang_bin / "llvm-ar")
+    gn_env["NM"] = str(clang_bin / "llvm-nm")
+    gn_env["LLVM_BIN"] = str(clang_bin)
+    extra_c_flags = f"-resource-dir={resource_dir} -B{clang_bin}"
+    for var in ("CFLAGS", "CXXFLAGS", "CPPFLAGS"):
+        gn_env[var] = f"{gn_env.get(var, '')} {extra_c_flags}".strip()
+
     gn_bin = out_dir / "gn"
     if not gn_bin.is_file():
         run_cmd(
@@ -307,10 +322,10 @@ def gn_gen(src_dir: Path, out_dir: Path, rust_env: dict[str, str], jobs: int, lo
                 f"-j{jobs}",
             ],
             cwd=src_dir,
-            env=rust_env,
+            env=gn_env,
             low_priority=low_priority,
         )
-    run_cmd([str(gn_bin), "gen", "out/Default", "--fail-on-unused-args"], cwd=src_dir, env=rust_env)
+    run_cmd([str(gn_bin), "gen", "out/Default", "--fail-on-unused-args"], cwd=src_dir, env=gn_env)
 
 
 def run_ninja(
