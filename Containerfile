@@ -171,6 +171,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ENV GOPATH=/tmp/go \
     GOCACHE=/tmp/go-build-cache
 
+ARG GO_VERSION=1.26.12
+ARG GO_SHA256=625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f
+RUN curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o /tmp/go.tar.gz \
+    && echo "${GO_SHA256}  /tmp/go.tar.gz" | sha256sum -c - \
+    && rm -rf /usr/local/go \
+    && tar -C /usr/local -xzf /tmp/go.tar.gz \
+    && ln -sf /usr/local/go/bin/go /usr/bin/go \
+    && ln -sf /usr/local/go/bin/gofmt /usr/bin/gofmt \
+    && rm -f /tmp/go.tar.gz
+
 WORKDIR /workspace
 CMD ["/bin/bash"]
 
