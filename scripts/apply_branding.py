@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run python
 """Export Argentum icons and inject them into an unpacked Chromium source tree."""
 
 import argparse
@@ -311,13 +311,19 @@ def apply_symbolic_icons(symbolic_svg_path: Path, src_dir: Path, dry_run: bool) 
 
 
 def detect_rasterizer() -> str:
-    if shutil.which("magick"):
-        return "magick"
-    if shutil.which("rsvg-convert"):
-        return "rsvg-convert"
+    for tool in ("magick", "rsvg-convert", "convert"):
+        if shutil.which(tool):
+            return tool
     raise RuntimeError(
-        "No SVG rasterizer found. Install ImageMagick ('magick') or librsvg ('rsvg-convert')."
+        "No SVG rasterizer found. Install ImageMagick ('magick'/'convert') or librsvg ('rsvg-convert')."
     )
+
+
+def detect_ico_tool() -> str | None:
+    for tool in ("magick", "convert"):
+        if shutil.which(tool):
+            return tool
+    return None
 
 
 def png_dimensions(path: Path) -> tuple[int, int]:
@@ -330,9 +336,9 @@ def png_dimensions(path: Path) -> tuple[int, int]:
 
 def rasterize_png(backend: str, svg_path: Path, width: int, height: int, out_path: Path) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    if backend == "magick":
+    if backend in ("magick", "convert"):
         cmd = [
-            "magick",
+            backend,
             "-background",
             "none",
             str(svg_path),
@@ -357,6 +363,7 @@ def rasterize_png(backend: str, svg_path: Path, width: int, height: int, out_pat
 def build_ico(backend: str, svg_path: Path, out_ico: Path) -> None:
     """Create a multi-resolution Windows .ico file from svg_path."""
     out_ico.parent.mkdir(parents=True, exist_ok=True)
+    ico_tool = detect_ico_tool()
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
         pngs: list[tuple[int, Path]] = []
@@ -364,8 +371,8 @@ def build_ico(backend: str, svg_path: Path, out_ico: Path) -> None:
             p = tmp / f"icon_{size}.png"
             rasterize_png(backend, svg_path, size, size, p)
             pngs.append((size, p))
-        if backend == "magick":
-            subprocess.run(["magick", *(str(p) for _, p in pngs), str(out_ico)], check=True)
+        if ico_tool:
+            subprocess.run([ico_tool, *(str(p) for _, p in pngs), str(out_ico)], check=True)
             return
 
         # Pure-Python PNG-in-ICO fallback when ImageMagick is unavailable.

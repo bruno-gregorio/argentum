@@ -43,19 +43,19 @@ Guidelines and validation checks for submitting changes to Argentum while preser
 - **Config, `flags.gn`, `downloads.ini`, or `patches/` changes**:
 
   ```sh
-  ./devutils/validate_config.py
+  uv run ./devutils/validate_config.py
   ```
 
 - **Python changes in `utils/` or `devutils/`**:
 
   ```sh
-  ./devutils/check_all_code.sh
+  uv run ./devutils/check_all_code.sh
   ```
 
 - **Patch changes against an unpacked Chromium tree at `build/src`**:
 
   ```sh
-  ./devutils/validate_patches.py -l build/src
+  uv run ./devutils/validate_patches.py -l build/src
   ```
 
 ## Patch Maintenance Workflow
