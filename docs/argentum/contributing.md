@@ -1,34 +1,37 @@
 # Contributing to Argentum
 
-Contributions to Argentum should preserve clean upstream rebases while building out Argentum's own features and documentation.
+Guidelines and validation checks for submitting changes to Argentum while preserving clean upstream rebases.
 
-## Branching Workflow
+## Rules
 
-- **`master` tracks upstream**: Keep `master` clean and fast-forwardable from upstream `ungoogled-chromium`. Never commit Argentum work directly to `master`.
-- **Work in branches**: Always create topic or feature branches off `master` (or the active Argentum integration branch) and submit changes via Pull Requests.
+- Keep `master` untouched; branch off `master` (or the active Argentum integration branch) and submit changes via Pull Requests.
+- Follow the file ownership boundaries in [architecture.md](architecture.md); prefer additive files and patches over editing upstream files.
+- Keep commits small, atomic, and separated by concern (documentation, branding, configuration, patches).
 
-## Rebase-First Guidelines
-
-- Respect the ownership boundaries documented in [Architecture & Layering](architecture.md).
-- Prefer **additive** files and patches (for example, documentation in `docs/argentum/`) over editing upstream files.
-- Keep commits small, atomic, and scoped to a single concern (documentation, branding, configuration, or patches).
-- Leave upstream `docs/*.md`, `.github/`, [`CODEOWNERS`](../../CODEOWNERS), and [`LICENSE`](../../LICENSE) untouched unless a change is strictly necessary.
-
-## Local Checks Before Opening a PR
-
-Run the checks relevant to the files you modified:
+## Local Validation Checks
 
 - **Config, `flags.gn`, `downloads.ini`, or `patches/` changes**:
+
   ```sh
   ./devutils/validate_config.py
   ```
+
 - **Python changes in `utils/` or `devutils/`**:
+
   ```sh
   ./devutils/check_all_code.sh
   ```
+
 - **Patch changes against an unpacked Chromium tree at `build/src`**:
+
   ```sh
   ./devutils/validate_patches.py -l build/src
   ```
 
-For maintaining GNU Quilt patches across Chromium version updates, see the upstream workflow in [Upstream Developing & Quilt Workflow](../developing.md).
+## Patch Maintenance Workflow
+
+Query [Upstream Developing & Quilt Workflow](../developing.md) for refreshing GNU Quilt patches across Chromium version updates.
+
+## Upstream Rebasing
+
+Query [rebasing.md](rebasing.md) for syncing `master` with upstream and rebasing Argentum branches.

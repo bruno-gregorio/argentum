@@ -1,69 +1,55 @@
 # Argentum
 
-*A custom Chromium-based browser built on top of `ungoogled-chromium`, structured as a rebase-friendly downstream layer.*
+Custom Chromium-based browser built as a rebase-friendly downstream layer on top of [`ungoogled-chromium`](https://github.com/ungoogled-software/ungoogled-chromium).
 
-## Vision & Guiding Principles
+## Principles
 
-1. **Privacy-first foundation**: Built on the de-googled, privacy-respecting base of [`ungoogled-chromium`](https://github.com/ungoogled-software/ungoogled-chromium).
-2. **Rebase-first repository structure**: Keep downstream changes cleanly separated from upstream files so tracking new Chromium and `ungoogled-chromium` releases remains fast and low-conflict.
-3. **Clean foundation for evolution**: Ready to grow with Argentum's own features, defaults, and UX changes as the project solidifies.
+- **Privacy-first base**: Built on the de-googled foundation of `ungoogled-chromium`.
+- **Rebase-first layering**: Downstream files stay separated from upstream files so Chromium updates remain low-conflict.
+- **Minimal starting point**: Clean foundation ready for Argentum's own features, defaults, and UX changes.
 
 ## Base Version
 
-Argentum tracks its upstream Chromium target and patchset revision directly in repository metadata rather than hardcoding version numbers in documentation:
+- [`chromium_version.txt`](chromium_version.txt) — Target Chromium version.
+- [`revision.txt`](revision.txt) — Upstream `ungoogled-chromium` revision.
 
-- [`chromium_version.txt`](chromium_version.txt) — Target Chromium version
-- [`revision.txt`](revision.txt) — Upstream `ungoogled-chromium` revision on top of that Chromium version
+## Architecture & Ownership
 
-## Repository Philosophy (Rebase-Friendly Split)
+Argentum leaves upstream files untouched wherever possible and places downstream docs in `docs/argentum/`. Query [docs/argentum/architecture.md](docs/argentum/architecture.md) for the full ownership boundary and conflict policy.
 
-To keep upstream rebases simple, Argentum avoids modifying upstream files unnecessarily:
+## Upstream Rebasing
 
-- **Argentum-owned additive files**: [`AGENTS.md`](AGENTS.md) and [`docs/argentum/`](docs/argentum/) (zero upstream conflict surface).
-- **Intentional root overrides**: [`README.md`](README.md) and [`SUPPORT.md`](SUPPORT.md).
-- **Upstream-owned files (kept untouched whenever possible)**: [`docs/`](docs/) (`*.md`), `patches/core/`, `patches/extra/`, `patches/upstream-fixes/`, `utils/`, `devutils/`, `.github/`, [`CODEOWNERS`](CODEOWNERS), and [`LICENSE`](LICENSE).
+Query [docs/argentum/rebasing.md](docs/argentum/rebasing.md) for syncing `master` with upstream `ungoogled-chromium` and rebasing Argentum branches.
 
-See [Architecture & Layering](docs/argentum/architecture.md) for the full ownership boundary.
+## Building
 
-## Documentation
+Argentum currently builds with the inherited `ungoogled-chromium` pipeline. Query [docs/argentum/building.md](docs/argentum/building.md) for build entry points, config files, and notes.
 
-### Argentum Documentation
+## Contributing
 
-- [Architecture & Layering](docs/argentum/architecture.md) — Downstream layering model and file ownership boundaries
-- [Upstream Sync & Rebasing](docs/argentum/rebasing.md) — How to keep `master` synced with upstream and rebase Argentum branches cleanly
-- [Building Argentum](docs/argentum/building.md) — High-level build pipeline and source preparation
-- [Contributing](docs/argentum/contributing.md) — Branching, commit hygiene, and local validation checks
-- [Support](SUPPORT.md) — Issue reporting and troubleshooting guidance
+Query [docs/argentum/contributing.md](docs/argentum/contributing.md) for branching rules, commit hygiene, and local validation checks.
 
-### Inherited Upstream (`ungoogled-chromium`) Reference
+## Support
 
-These documents remain untouched from upstream to avoid rebase conflicts and serve as reference for inherited behavior and tooling:
+Query [SUPPORT.md](SUPPORT.md) for pre-report checks and issue routing between Argentum, `ungoogled-chromium`, and Chromium.
 
-- [Upstream Design](docs/design.md) — Patch system, binary pruning, domain substitution, and packaging overview
-- [Upstream Building Guide](docs/building.md) — Full Chromium build integration steps
-- [Inherited Flags & Switches](docs/flags.md) — Command-line switches and `chrome://flags` entries
-- [Inherited Default Settings](docs/default_settings.md) — Modified default browser settings
-- [Upstream Developing & Quilt Workflow](docs/developing.md) — Refreshing `quilt` patches across Chromium updates
-- [Upstream Platform Repositories](docs/platforms.md) — Platform-specific packaging repositories
+## Upstream Reference Documentation
 
-## Quick Start (Building)
+Upstream `ungoogled-chromium` docs remain untouched in `docs/` to avoid rebase conflicts:
 
-Argentum currently builds using the inherited `ungoogled-chromium` pipeline (download/unpack Chromium, prune binaries, apply patches, substitute domains, bootstrap GN, and compile with Ninja).
+- [docs/design.md](docs/design.md) — Patch system, binary pruning, domain substitution, and packaging.
+- [docs/building.md](docs/building.md) — Step-by-step Chromium build integration commands.
+- [docs/flags.md](docs/flags.md) — Inherited command-line switches and `chrome://flags` entries.
+- [docs/default_settings.md](docs/default_settings.md) — Inherited default browser setting changes.
+- [docs/developing.md](docs/developing.md) — GNU Quilt patch refresh workflow.
+- [docs/platforms.md](docs/platforms.md) — Platform-specific packaging repositories.
 
-See [Building Argentum](docs/argentum/building.md) and the [Upstream Building Guide](docs/building.md) for step-by-step commands.
-
-## Credits & Attribution
-
-Argentum builds upon the work of:
+## Credits
 
 - [ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium)
 - [The Chromium Project](https://www.chromium.org/)
-- Upstream patchsets integrated by `ungoogled-chromium`:
-  - [Inox patchset](https://github.com/gcarq/inox-patchset)
-  - [Bromite](https://github.com/bromite/bromite)
-  - [Debian Chromium](https://tracker.debian.org/pkg/chromium)
-  - [Iridium Browser](https://iridiumbrowser.de/)
+- [Inox patchset](https://github.com/gcarq/inox-patchset), [Bromite](https://github.com/bromite/bromite), [Debian Chromium](https://tracker.debian.org/pkg/chromium), and [Iridium Browser](https://iridiumbrowser.de/)
 
 ## License
 
-BSD-3-Clause. See [LICENSE](LICENSE).
+Distributed under the BSD-3-Clause license. See [LICENSE](LICENSE) for full terms and copyright notices.

@@ -1,54 +1,33 @@
 # AGENTS.md
 
-Instructions for coding agents working in the **Argentum** repository.
-
-## Project Overview
-
-Argentum is a custom Chromium-based browser built as a downstream layer on top of [`ungoogled-chromium`](https://github.com/ungoogled-software/ungoogled-chromium).
-
-- Base Chromium version: [`chromium_version.txt`](chromium_version.txt)
-- Upstream `ungoogled-chromium` revision: [`revision.txt`](revision.txt)
+Agent instructions for Argentum, a downstream fork of [`ungoogled-chromium`](https://github.com/ungoogled-software/ungoogled-chromium).
 
 ## Rebase-First Rules
 
-Keeping upstream rebases simple is a core invariant of this repository:
+- Never commit to `master`; it mirrors upstream `ungoogled-chromium`. Work on a topic or feature branch.
+- Keep diffs minimal and additive; prefer new files over editing upstream-owned files.
+- Do not edit upstream-owned files (`docs/*.md`, `.github/`, `CODEOWNERS`, `LICENSE`, `utils/`, `devutils/`, `patches/core/`, `patches/extra/`, `patches/upstream-fixes/`) unless explicitly requested.
+- Only `README.md` and `SUPPORT.md` intentionally override upstream root files.
+- Place Argentum docs in `docs/argentum/` and layer future patches/config additively after upstream patches.
+- Keep commits small, atomic, and separated by concern so rebasing onto `master` stays clean.
 
-1. **Never commit to `master`**: `master` mirrors upstream `ungoogled-chromium`. Always work on a topic or feature branch.
-2. **Keep diffs minimal and additive**: Prefer adding new files/directories over modifying upstream-owned files.
-3. **Do not modify upstream files unless explicitly requested**:
-   - Leave `docs/*.md`, `.github/`, `CODEOWNERS`, `LICENSE`, `utils/`, `devutils/`, `patches/core/`, `patches/extra/`, and `patches/upstream-fixes/` untouched.
-   - Only `README.md` and `SUPPORT.md` intentionally override upstream root files.
-4. **Place Argentum docs in `docs/argentum/`**: See [`docs/argentum/architecture.md`](docs/argentum/architecture.md) for the full ownership boundary and [`docs/argentum/rebasing.md`](docs/argentum/rebasing.md) for the rebase workflow.
-5. **Layer future patches and config additively**: Add Argentum-specific patches/configurations in dedicated additive paths applied after upstream patches rather than mutating upstream patches in place.
+## Base Version
 
-## Repository Map
+- [`chromium_version.txt`](chromium_version.txt) — Target Chromium version.
+- [`revision.txt`](revision.txt) — Upstream `ungoogled-chromium` revision.
 
-- `docs/argentum/` — Argentum-owned documentation (`architecture.md`, `rebasing.md`, `building.md`, `contributing.md`)
-- `docs/` (`*.md`) — Inherited upstream `ungoogled-chromium` documentation (reference only)
-- `patches/` — GNU Quilt patch series (`patches/series`, `patches/core/`, `patches/extra/`, `patches/upstream-fixes/`)
-- `utils/` — Source download, binary pruning, patch application, and domain substitution scripts
-- `devutils/` — Validation, linting, formatting, and list/patch maintenance utilities
-- `flags.gn` — Shared baseline GN build flags
-- `chromium_version.txt`, `revision.txt` — Upstream Chromium target version and revision
+## Architecture & Ownership
 
-## Validation Commands
+Query [docs/argentum/architecture.md](docs/argentum/architecture.md) for the full file-ownership boundary between Argentum and upstream paths and the inherited pipeline reference.
 
-Run the appropriate checks after making changes:
+## Upstream Rebasing
 
-- Validate patches, `patches/series`, `flags.gn`, and `downloads.ini`:
-  ```sh
-  ./devutils/validate_config.py
-  ```
-- Format, lint, and test Python tooling (`utils/` and `devutils/`):
-  ```sh
-  ./devutils/check_all_code.sh
-  ```
-- Validate patch application against an unpacked Chromium tree at `build/src`:
-  ```sh
-  ./devutils/validate_patches.py -l build/src
-  ```
+Query [docs/argentum/rebasing.md](docs/argentum/rebasing.md) when syncing `master` with upstream `ungoogled-chromium`, rebasing Argentum branches, or resolving conflicts on `README.md` and `SUPPORT.md`.
 
-## Commit Hygiene
+## Validation & Contributing
 
-- Keep commits small, atomic, and separated by concern (documentation, branding, configuration, patches).
-- Write clear commit messages so commits remain easy to inspect, reorder, or drop during future rebases onto `master`.
+Query [docs/argentum/contributing.md](docs/argentum/contributing.md) for local validation commands (`validate_config.py`, `check_all_code.sh`, `validate_patches.py`) and PR/branch conventions.
+
+## Markdown & Skill Authoring
+
+Query [.agents/skills/skills-framework/SKILL.md](.agents/skills/skills-framework/SKILL.md) for the entity model and directives governing markdown files in this repository.
