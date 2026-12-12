@@ -127,6 +127,22 @@ RUN UV_NO_SYNC=0 uv sync --frozen --no-install-project --directory /tmp/uv-setup
     && rm -rf /tmp/uv-setup /tmp/uv-cache \
     && chmod -R a+rX /opt/uv /opt/argentum-venv
 
+ARG APPIMAGETOOL_VERSION=1.9.1
+ARG APPIMAGETOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+RUN curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage" -o /tmp/appimagetool.AppImage \
+    && echo "${APPIMAGETOOL_SHA256}  /tmp/appimagetool.AppImage" | sha256sum -c - \
+    && chmod +x /tmp/appimagetool.AppImage \
+    && cd /opt && /tmp/appimagetool.AppImage --appimage-extract \
+    && mv /opt/squashfs-root /opt/appimagetool \
+    && ln -s /opt/appimagetool/AppRun /usr/local/bin/appimagetool \
+    && rm -f /tmp/appimagetool.AppImage \
+    && chmod -R a+rX /opt/appimagetool
+
+ARG APPIMAGE_RUNTIME_SHA256=617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46
+RUN curl -fsSL "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64" -o /opt/appimagetool/runtime-x86_64 \
+    && echo "${APPIMAGE_RUNTIME_SHA256}  /opt/appimagetool/runtime-x86_64" | sha256sum -c - \
+    && chmod 0644 /opt/appimagetool/runtime-x86_64
+
 WORKDIR /workspace
 CMD ["/bin/bash"]
 

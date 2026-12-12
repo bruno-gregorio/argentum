@@ -11,8 +11,9 @@ Standardized Python (`uv`) and Ubuntu 24.04 Podman container configuration for r
 ## Files
 
 - [`pyproject.toml`](../../pyproject.toml) and [`uv.lock`](../../uv.lock) — Locked Python 3.10 toolchain and dependencies for `utils/`, `devutils/`, and `scripts/`.
-- [`Containerfile`](../../Containerfile) and [`.containerignore`](../../.containerignore) — Reproducible Ubuntu 24.04 image with Clang/LLVM, Ninja, Quilt, Chromium dev libraries, AppImage tools (`patchelf`, `squashfs-tools`, `fuse3`, `libfuse2t64`), `uv`, and a pre-synced virtualenv at `/opt/argentum-venv`.
-- [`scripts/container.sh`](../../scripts/container.sh) — Podman wrapper handling rootless `--userns=keep-id` and SELinux `:Z` bind-mount labels automatically.
+- [`Containerfile`](../../Containerfile) and [`.containerignore`](../../.containerignore) — Reproducible Ubuntu 24.04 image with Clang/LLVM, Ninja, Quilt, Chromium dev libraries, AppImage tools (`patchelf`, `squashfs-tools`, `fuse3`, `libfuse2t64`, pre-extracted `appimagetool` `1.9.1` at `/opt/appimagetool`), `uv`, and a pre-synced virtualenv at `/opt/argentum-venv`.
+- [`scripts/container.sh`](../../scripts/container.sh) — Podman wrapper (`build`, `shell`, `run`, `appimage`) handling rootless `--userns=keep-id` and SELinux `:Z` bind-mount labels automatically.
+- [`scripts/package_appimage.py`](../../scripts/package_appimage.py) — Packages an unpacked Chromium output directory into an Argentum `.AppImage`.
 
 ## Steps
 
@@ -38,6 +39,12 @@ Standardized Python (`uv`) and Ubuntu 24.04 Podman container configuration for r
 
    ```sh
    ./scripts/container.sh shell
+   ```
+
+5. **Package a built Chromium tree into an AppImage**:
+
+   ```sh
+   ./scripts/container.sh appimage
    ```
 
 ## Exceptions
