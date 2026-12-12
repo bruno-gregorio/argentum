@@ -16,6 +16,10 @@ Query [Upstream Building Guide](../building.md) for the step-by-step commands to
 
 Query [Upstream Platform Repositories](../platforms.md) for OS-specific build flags, patches, and packaging scripts not included in this base repository.
 
+## Branding Integration
+
+Query [branding.md](branding.md) for applying Argentum's icons to `build/src` before running `gn gen`.
+
 ## Exceptions
 
 - **Out-of-memory failures during linking or compilation**: Reduce Ninja parallelism with `-j` or add swap space, as noted in [Upstream Building Guide](../building.md).
