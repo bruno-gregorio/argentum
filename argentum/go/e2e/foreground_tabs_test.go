@@ -261,3 +261,102 @@ func TestForegroundTabs_CDPActionsAndNewWindowWork(t *testing.T) {
 		}
 	}
 }
+
+func TestForegroundTabs_SustainedBackgroundDOMMutationsDoNotCrash(t *testing.T) {
+	srv := httptest.NewServer(detectserver.NewHandler())
+	defer srv.Close()
+
+	bin := resolveBrowserBinary(t)
+	browser := launchBinary(t, bin, nil, false, 25*time.Second)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	pageURL := srv.URL + "/sites/foreground-tabs"
+	p0, err := browser.NewPage(ctx, false)
+	if err != nil {
+		t.Fatalf("NewPage(0): %v", err)
+	}
+	if err := p0.Navigate(ctx, pageURL); err != nil {
+		t.Fatalf("Navigate(0): %v", err)
+	}
+	waitForFGProbe(t, ctx, p0)
+
+	p1, err := browser.NewPage(ctx, false)
+	if err != nil {
+		t.Fatalf("NewPage(1): %v", err)
+	}
+	if err := p1.Navigate(ctx, pageURL); err != nil {
+		t.Fatalf("Navigate(1): %v", err)
+	}
+	waitForFGProbe(t, ctx, p1)
+
+	if err := browser.ActivateTarget(ctx, p1.TargetID()); err != nil {
+		t.Fatalf("ActivateTarget(1): %v", err)
+	}
+	if err := p1.BringToFront(ctx); err != nil {
+		t.Fatalf("BringToFront(1): %v", err)
+	}
+
+	if _, err := p0.Evaluate(ctx, `(() => {
+		window.__mutCount = 0;
+		window.__mutStop = false;
+		const el = document.createElement('div');
+		el.id = 'mut-stress';
+		el.style.width = '120px';
+		el.style.height = '40px';
+		document.body.appendChild(el);
+		const step = () => {
+			if (window.__mutStop) return;
+			window.__mutCount++;
+			el.textContent = 'tick-' + window.__mutCount;
+			el.style.backgroundColor = window.__mutCount % 2 === 0 ? '#1f6feb' : '#238636';
+		};
+		const rafLoop = () => {
+			if (window.__mutStop) return;
+			step();
+			requestAnimationFrame(rafLoop);
+		};
+		requestAnimationFrame(rafLoop);
+		window.__mutTimer = setInterval(step, 16);
+		return true;
+	})()`); err != nil {
+		t.Fatalf("start DOM mutation stress loop: %v", err)
+	}
+
+	deadline := time.Now().Add(8 * time.Second)
+	var count int
+	for time.Now().Before(deadline) {
+		raw, err := p0.Evaluate(ctx, `window.__mutCount`)
+		if err != nil {
+			t.Fatalf("background tab crashed or disconnected during DOM mutations: %v", err)
+		}
+		if err := json.Unmarshal(raw, &count); err != nil {
+			t.Fatalf("unmarshal __mutCount (%s): %v", string(raw), err)
+		}
+		if count >= 80 {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if count < 80 {
+		t.Fatalf("expected __mutCount >= 80, got %d", count)
+	}
+
+	if _, err := p0.Evaluate(ctx, `(() => {
+		window.__mutStop = true;
+		clearInterval(window.__mutTimer);
+		return true;
+	})()`); err != nil {
+		t.Fatalf("stop DOM mutation loop: %v", err)
+	}
+
+	snap := readFGSnapshot(t, ctx, p0)
+	if snap.VisibilityState != "visible" || !snap.HasFocus {
+		t.Fatalf("p0 visibilityState=%q hasFocus=%v, want visible/true", snap.VisibilityState, snap.HasFocus)
+	}
+	png, err := p0.CaptureScreenshot(ctx)
+	if err != nil || len(png) < 1024 {
+		t.Fatalf("p0 screenshot failed: len=%d err=%v", len(png), err)
+	}
+}

@@ -13,3 +13,5 @@ foreground-tabs/0002-always-focused-pages.patch
 foreground-tabs/0003-disable-occlusion-and-throttling-defaults.patch
 foreground-tabs/0004-disable-discard-and-freezing.patch
 foreground-tabs/0005-prevent-os-focus-stealing.patch
+foreground-tabs/0006-cap-presentation-callback-buffers.patch
+foreground-tabs/0007-non-stalling-background-screenshots.patch

@@ -18,6 +18,8 @@ All patches live additively under `argentum/patches/foreground-tabs/` and regist
 - **Occlusion & throttling defaults (`0003-disable-occlusion-and-throttling-defaults.patch`)**: Disables Windows/macOS window occlusion features and embeds `--disable-background-timer-throttling`, `--disable-renderer-backgrounding`, `--disable-backgrounding-occluded-windows`, `--disable-ipc-flooding-protection`, `IntensiveWakeUpThrottling` off, and `ProcessPerSiteUpToMainFrameThreshold` off.
 - **Discard & freezing (`0004-disable-discard-and-freezing.patch`)**: Rejects tab discarding in `DiscardEligibilityPolicy::CanDiscard*` and disables Freezing / Memory Saver / Battery Saver defaults.
 - **OS focus stealing (`0005-prevent-os-focus-stealing.patch`)**: Suppresses OS window activation in Views (`ui/views/widget/widget.cc`) plus X11, Wayland, Windows, and macOS native window bridges when Argentum is inactive.
+- **Presentation callback bounds (`0006-cap-presentation-callback-buffers.patch`)**: Evicts the oldest stale presentation-time callback entries once `cc::PresentationTimeCallbackBuffer::kMaxBufferSize` is reached when `--all-tabs-foreground` is active, preventing renderer `DCHECK` crashes and unbounded queue growth on continuously mutating background/occluded tabs.
+- **Non-stalling background screenshots (`0007-non-stalling-background-screenshots.patch`)**: Enables the `LocalSurfaceId`-based surface capture path in `RenderWidgetHostImpl::GetSnapshotFromBrowser` when `--all-tabs-foreground` is active so CDP `Page.captureScreenshot` never stalls waiting for display presentation feedback on unpresented background tabs.
 
 ## Operational Trade-offs
 
