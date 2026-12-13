@@ -20,6 +20,7 @@ Branching model, squashable feature branch registry, and procedures for syncing 
 - Rebase each dependent feature branch onto the preceding squashable branch so the stack matches the squash order.
 - Develop work on feature branches in small, atomic, additive commits to minimize conflict surface.
 - Update **Squashable Branches (Squash Order)** whenever a squashable feature branch is added, renamed, or retired.
+- Consult the conflicting branch's documented intent in **Squashable Branches (Squash Order)** when resolving rebase or merge conflicts so each layer's goal is preserved instead of blindly picking one side.
 
 ## Integrating a Feature Branch into main
 
