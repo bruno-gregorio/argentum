@@ -1,0 +1,835 @@
+--- /dev/null
++++ b/chrome/browser/argentum/media_capture.h
+@@ -0,0 +1,146 @@
++// Copyright 2026 The Argentum Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_ARGENTUM_MEDIA_CAPTURE_H_
++#define CHROME_BROWSER_ARGENTUM_MEDIA_CAPTURE_H_
++
++#include <cstdint>
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "base/functional/callback.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
++#include "base/unguessable_token.h"
++#include "components/viz/host/client_frame_sink_video_capturer.h"
++#include "media/audio/audio_input_device.h"
++#include "media/base/video_encoder.h"
++#include "media/mojo/mojom/audio_stream_factory.mojom.h"
++#include "mojo/public/cpp/bindings/associated_remote.h"
++#include "services/viz/privileged/mojom/compositing/frame_sink_video_capture.mojom.h"
++
++namespace content {
++class WebContents;
++}
++
++namespace argentum {
++
++// Captures a WebContents surface via viz::ClientFrameSinkVideoCapturer, encodes
++// it with VP9 or AV1 on a background sequenced task runner, and emits live
++// non-seekable WebM chunks on demand.
++class VizVideoSession : public viz::mojom::FrameSinkVideoConsumer {
++ public:
++  using ChunkCallback =
++      base::RepeatingCallback<void(const std::string& stream_id,
++                                   std::vector<uint8_t> data,
++                                   int width,
++                                   int height)>;
++
++  VizVideoSession(const std::string& stream_id,
++                  content::WebContents* wc,
++                  const std::string& codec,
++                  int max_width,
++                  int max_height,
++                  int fps,
++                  int bitrate_kbps,
++                  ChunkCallback chunk_cb);
++  VizVideoSession(const VizVideoSession&) = delete;
++  VizVideoSession& operator=(const VizVideoSession&) = delete;
++  ~VizVideoSession() override;
++
++  void Start();
++  void Configure(int max_width, int max_height, int fps, int bitrate_kbps);
++  void Stop();
++
++  // viz::mojom::FrameSinkVideoConsumer:
++  void OnFrameCaptured(
++      media::mojom::VideoBufferHandlePtr data,
++      media::mojom::VideoFrameInfoPtr info,
++      const gfx::Rect& content_rect,
++      mojo::PendingRemote<viz::mojom::FrameSinkVideoConsumerFrameCallbacks>
++          callbacks) override;
++  void OnNewCaptureVersion(
++      const media::CaptureVersion& capture_version) override {}
++  void OnFrameWithEmptyRegionCapture() override {}
++  void OnStopped() override {}
++  void OnLog(const std::string& message) override {}
++
++ private:
++  class EncoderWorker;
++
++  std::string stream_id_;
++  std::string codec_;
++  int max_width_;
++  int max_height_;
++  int fps_;
++  int bitrate_kbps_;
++  ChunkCallback chunk_cb_;
++
++  std::unique_ptr<viz::ClientFrameSinkVideoCapturer> capturer_;
++  scoped_refptr<base::SequencedTaskRunner> encoder_task_runner_;
++  std::unique_ptr<EncoderWorker> worker_;
++  bool stopped_ = false;
++};
++
++// Captures a WebContents audio group via AudioService::CreateLoopbackStream,
++// optionally binding LocalMuter to silence local speakers pre-tap, and emits
++// encoded Opus packets (or PCM16) on demand.
++class TabAudioSession : public media::AudioCapturerSource::CaptureCallback {
++ public:
++  using AudioChunkCallback =
++      base::RepeatingCallback<void(const std::string& stream_id,
++                                   std::vector<uint8_t> data,
++                                   int sample_rate,
++                                   int channels,
++                                   double rms)>;
++
++  TabAudioSession(const std::string& stream_id,
++                  content::WebContents* wc,
++                  const std::string& format,
++                  int bitrate_kbps,
++                  int sample_rate,
++                  int channels,
++                  bool mute_local_output,
++                  AudioChunkCallback chunk_cb);
++  TabAudioSession(const TabAudioSession&) = delete;
++  TabAudioSession& operator=(const TabAudioSession&) = delete;
++  ~TabAudioSession() override;
++
++  void Start();
++  void Stop();
++
++  // media::AudioCapturerSource::CaptureCallback:
++  void Capture(const media::AudioBus* audio_source,
++               base::TimeTicks audio_capture_time,
++               const media::AudioGlitchInfo& glitch_info,
++               double volume) override;
++  void OnCaptureError(media::AudioCapturerSource::ErrorCode code,
++                      const std::string& message) override {}
++  void OnCaptureMuted(bool is_muted) override {}
++
++ private:
++  class AudioEncoderWorker;
++
++  std::string stream_id_;
++  base::UnguessableToken audio_group_id_;
++  std::string format_;
++  int bitrate_kbps_;
++  int sample_rate_;
++  int channels_;
++  bool mute_local_output_;
++  AudioChunkCallback chunk_cb_;
++
++  scoped_refptr<base::SequencedTaskRunner> encode_task_runner_;
++  std::unique_ptr<AudioEncoderWorker> audio_worker_;
++  mojo::Remote<media::mojom::AudioStreamFactory> stream_factory_;
++  mojo::AssociatedRemote<media::mojom::LocalMuter> muter_;
++  scoped_refptr<media::AudioInputDevice> audio_device_;
++  bool stopped_ = false;
++};
++
++}  // namespace argentum
++
++#endif  // CHROME_BROWSER_ARGENTUM_MEDIA_CAPTURE_H_
+--- /dev/null
++++ b/chrome/browser/argentum/media_capture.cc
+@@ -0,0 +1,683 @@
++// Copyright 2026 The Argentum Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/argentum/media_capture.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstring>
++#include <utility>
++
++#include "base/containers/heap_array.h"
++#include "base/functional/bind.h"
++#include "base/memory/read_only_shared_memory_region.h"
++#include "base/memory/unsafe_shared_memory_region.h"
++#include "base/memory/weak_ptr.h"
++#include "base/sync_socket.h"
++#include "base/task/thread_pool.h"
++#include "content/public/browser/audio_service.h"
++#include "content/public/browser/browser_task_traits.h"
++#include "content/public/browser/browser_thread.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_widget_host.h"
++#include "content/public/browser/render_widget_host_view.h"
++#include "content/public/browser/web_contents.h"
++#include "media/audio/audio_input_ipc.h"
++#include "media/audio/audio_opus_encoder.h"
++#include "media/base/audio_bus.h"
++#include "media/base/audio_codecs.h"
++#include "media/base/audio_encoder.h"
++#include "media/base/audio_parameters.h"
++#include "media/base/bitrate.h"
++#include "media/base/decoder_buffer.h"
++#include "media/base/video_codecs.h"
++#include "media/base/video_frame.h"
++#include "media/capture/mojom/video_capture_buffer.mojom.h"
++#include "media/mojo/mojom/audio_data_pipe.mojom.h"
++#include "media/mojo/mojom/audio_input_stream.mojom.h"
++#include "media/muxers/live_webm_muxer_delegate.h"
++#include "media/muxers/webm_muxer.h"
++#include "media/video/av1_video_encoder.h"
++#include "media/video/vpx_video_encoder.h"
++#include "mojo/public/cpp/bindings/receiver.h"
++#include "mojo/public/cpp/bindings/self_owned_receiver.h"
++
++namespace argentum {
++
++namespace {
++
++class DummyAudioInputStreamObserver final
++    : public media::mojom::AudioInputStreamObserver {
++ public:
++  void DidStartRecording() final {}
++};
++
++class TabLoopbackIPC final : public media::AudioInputIPC,
++                             public media::mojom::AudioInputStreamClient {
++ public:
++  TabLoopbackIPC(
++      mojo::PendingRemote<media::mojom::AudioStreamFactory> stream_factory,
++      const base::UnguessableToken& group_id)
++      : pending_stream_factory_(std::move(stream_factory)),
++        group_id_(group_id) {}
++  ~TabLoopbackIPC() override = default;
++
++  void CreateStream(media::AudioInputIPCDelegate* delegate,
++                    const media::AudioParameters& params,
++                    bool automatic_gain_control,
++                    uint32_t total_segments) override {
++    delegate_ = delegate;
++    if (!stream_factory_.is_bound()) {
++      stream_factory_.Bind(std::move(pending_stream_factory_));
++    }
++
++    auto client = client_receiver_.BindNewPipeAndPassRemote();
++    client_receiver_.set_disconnect_handler(
++        base::BindOnce(&TabLoopbackIPC::OnError, base::Unretained(this),
++                       media::mojom::InputStreamErrorCode::kUnknown));
++
++    mojo::PendingRemote<media::mojom::AudioInputStreamObserver> observer;
++    mojo::MakeSelfOwnedReceiver(
++        std::make_unique<DummyAudioInputStreamObserver>(),
++        observer.InitWithNewPipeAndPassReceiver());
++
++    stream_factory_->CreateLoopbackStream(
++        stream_.BindNewPipeAndPassReceiver(), std::move(client),
++        std::move(observer), params, total_segments, group_id_,
++        base::BindOnce(&TabLoopbackIPC::OnLoopbackStreamCreated,
++                       weak_factory_.GetWeakPtr()));
++  }
++
++  void RecordStream() override {
++    if (stream_.is_bound()) {
++      stream_->Record();
++    }
++  }
++
++  void SetVolume(double volume) override {
++    if (stream_.is_bound()) {
++      stream_->SetVolume(volume);
++    }
++  }
++
++  void SetOutputDeviceForAec(const std::string& output_device_id) override {}
++
++  void CloseStream() override {
++    client_receiver_.reset();
++    stream_.reset();
++    delegate_ = nullptr;
++  }
++
++ private:
++  void OnError(media::mojom::InputStreamErrorCode code) override {
++    if (delegate_) {
++      delegate_->OnError(media::AudioCapturerSource::ErrorCode::kUnknown);
++    }
++  }
++
++  void OnMutedStateChanged(bool is_muted) override {
++    if (delegate_) {
++      delegate_->OnMuted(is_muted);
++    }
++  }
++
++  void OnLoopbackStreamCreated(
++      media::mojom::ReadWriteAudioDataPipePtr data_pipe) {
++    if (!delegate_) {
++      return;
++    }
++    if (data_pipe.is_null() || !data_pipe->socket.is_valid_platform_file() ||
++        !data_pipe->shared_memory.IsValid()) {
++      OnError(media::mojom::InputStreamErrorCode::kUnknown);
++      return;
++    }
++    base::ScopedPlatformFile socket_handle =
++        data_pipe->socket.TakePlatformFile();
++    delegate_->OnStreamCreated(std::move(data_pipe->shared_memory),
++                               std::move(socket_handle), false);
++  }
++
++  mojo::PendingRemote<media::mojom::AudioStreamFactory> pending_stream_factory_;
++  mojo::Remote<media::mojom::AudioStreamFactory> stream_factory_;
++  mojo::Remote<media::mojom::AudioInputStream> stream_;
++  mojo::Receiver<media::mojom::AudioInputStreamClient> client_receiver_{this};
++  base::UnguessableToken group_id_;
++  raw_ptr<media::AudioInputIPCDelegate> delegate_ = nullptr;
++  base::WeakPtrFactory<TabLoopbackIPC> weak_factory_{this};
++};
++
++}  // namespace
++
++// --- VizVideoSession::EncoderWorker ---
++
++class VizVideoSession::EncoderWorker {
++ public:
++  EncoderWorker(std::string stream_id,
++                std::string codec,
++                int fps,
++                int bitrate_kbps,
++                ChunkCallback chunk_cb)
++      : stream_id_(std::move(stream_id)),
++        codec_(std::move(codec)),
++        fps_(std::max(1, fps)),
++        bitrate_kbps_(bitrate_kbps > 0 ? bitrate_kbps : 1200),
++        chunk_cb_(std::move(chunk_cb)) {}
++
++  ~EncoderWorker() {
++    if (muxer_) {
++      muxer_->Flush();
++      muxer_.reset();
++    }
++    encoder_.reset();
++  }
++
++  void EncodeFrame(scoped_refptr<media::VideoFrame> frame) {
++    if (!frame) {
++      return;
++    }
++    const gfx::Size frame_size = frame->visible_rect().size();
++    if (frame_size.IsEmpty()) {
++      return;
++    }
++    if (!first_ts_.has_value()) {
++      first_ts_ = frame->timestamp();
++    }
++
++    if (!encoder_ || configured_size_ != frame_size) {
++      ReinitializeEncoder(frame_size);
++    }
++    if (!encoder_ready_) {
++      return;
++    }
++
++    last_width_ = frame_size.width();
++    last_height_ = frame_size.height();
++    media::VideoEncoder::EncodeOptions enc_opts;
++    encoder_->Encode(std::move(frame), enc_opts,
++                     base::BindOnce([](media::EncoderStatus status) {}));
++  }
++
++  void UpdateBitrate(int bitrate_kbps, int fps) {
++    if (bitrate_kbps > 0) {
++      bitrate_kbps_ = bitrate_kbps;
++    }
++    if (fps > 0) {
++      fps_ = fps;
++    }
++    if (encoder_ && encoder_ready_ && !configured_size_.IsEmpty()) {
++      ReinitializeEncoder(configured_size_);
++    }
++  }
++
++ private:
++  void ReinitializeEncoder(const gfx::Size& size) {
++    if (muxer_) {
++      muxer_->Flush();
++    }
++    muxer_ = std::make_unique<media::WebmMuxer>(
++        media::AudioCodec::kUnknown, /*has_video=*/true, /*has_audio=*/false,
++        std::make_unique<media::LiveWebmMuxerDelegate>(base::BindRepeating(
++            &EncoderWorker::OnMuxedChunk, weak_factory_.GetWeakPtr())),
++        base::Milliseconds(100));
++
++    encoder_ready_ = false;
++    configured_size_ = size;
++
++    const bool use_av1 = (codec_ == "av1");
++    if (use_av1) {
++      encoder_ = std::make_unique<media::Av1VideoEncoder>();
++    } else {
++      encoder_ = std::make_unique<media::VpxVideoEncoder>();
++    }
++
++    media::VideoEncoder::Options opts;
++    opts.frame_size = size;
++    opts.framerate = static_cast<double>(fps_);
++    opts.bitrate = media::Bitrate::VariableBitrate(
++        static_cast<uint32_t>(bitrate_kbps_ * 1000),
++        static_cast<uint32_t>(bitrate_kbps_ * 2000));
++    opts.latency_mode = media::VideoEncoder::LatencyMode::Realtime;
++    opts.content_hint = media::VideoEncoder::ContentHint::Screen;
++    opts.keyframe_interval = fps_ * 2;
++
++    const media::VideoCodecProfile profile =
++        use_av1 ? media::AV1PROFILE_PROFILE_MAIN : media::VP9PROFILE_PROFILE0;
++
++    encoder_->Initialize(
++        profile, opts, base::DoNothing(),
++        base::BindRepeating(&EncoderWorker::OnEncodedOutput,
++                            weak_factory_.GetWeakPtr()),
++        base::BindOnce(
++            [](base::WeakPtr<EncoderWorker> self, media::EncoderStatus st) {
++              if (self && st.is_ok()) {
++                self->encoder_ready_ = true;
++              }
++            },
++            weak_factory_.GetWeakPtr()));
++  }
++
++  void OnEncodedOutput(
++      media::VideoEncoderOutput output,
++      std::optional<media::VideoEncoder::CodecDescription> desc) {
++    if (!muxer_ || output.data.empty()) {
++      return;
++    }
++    const media::VideoCodec vcodec =
++        (codec_ == "av1") ? media::VideoCodec::kAV1 : media::VideoCodec::kVP9;
++    const gfx::Size enc_size =
++        output.encoded_size.value_or(configured_size_);
++    media::Muxer::VideoParameters params(
++        enc_size, static_cast<double>(fps_), vcodec, output.color_space,
++        std::nullopt);
++    auto buf = media::DecoderBuffer::FromArray(std::move(output.data));
++    buf->set_is_key_frame(output.key_frame);
++
++    const base::TimeDelta rel_ts =
++        first_ts_.has_value() ? (output.timestamp - *first_ts_)
++                              : base::TimeDelta();
++    media::Muxer::EncodedFrame frame(std::move(params), std::move(desc),
++                                     std::move(buf));
++    muxer_->PutFrame(std::move(frame), std::max(base::TimeDelta(), rel_ts));
++  }
++
++  void OnMuxedChunk(base::span<const uint8_t> data) {
++    if (data.empty()) {
++      return;
++    }
++    std::vector<uint8_t> copy(data.begin(), data.end());
++    chunk_cb_.Run(stream_id_, std::move(copy), last_width_, last_height_);
++  }
++
++  std::string stream_id_;
++  std::string codec_;
++  int fps_;
++  int bitrate_kbps_;
++  ChunkCallback chunk_cb_;
++
++  std::unique_ptr<media::VideoEncoder> encoder_;
++  std::unique_ptr<media::WebmMuxer> muxer_;
++  gfx::Size configured_size_;
++  std::optional<base::TimeDelta> first_ts_;
++  int last_width_ = 0;
++  int last_height_ = 0;
++  bool encoder_ready_ = false;
++  base::WeakPtrFactory<EncoderWorker> weak_factory_{this};
++};
++
++// --- VizVideoSession ---
++
++VizVideoSession::VizVideoSession(const std::string& stream_id,
++                                 content::WebContents* wc,
++                                 const std::string& codec,
++                                 int max_width,
++                                 int max_height,
++                                 int fps,
++                                 int bitrate_kbps,
++                                 ChunkCallback chunk_cb)
++    : stream_id_(stream_id),
++      codec_(codec.empty() ? "vp9" : codec),
++      max_width_(max_width > 0 ? max_width : 1280),
++      max_height_(max_height > 0 ? max_height : 720),
++      fps_(fps > 0 ? fps : 15),
++      bitrate_kbps_(bitrate_kbps > 0 ? bitrate_kbps : 1200),
++      chunk_cb_(std::move(chunk_cb)) {
++  if (wc && wc->GetPrimaryMainFrame()) {
++    if (auto* rwh = wc->GetPrimaryMainFrame()->GetRenderWidgetHost()) {
++      if (auto* view = rwh->GetView()) {
++        capturer_ = view->CreateVideoCapturer();
++      }
++    }
++  }
++  encoder_task_runner_ = base::ThreadPool::CreateSequencedTaskRunner(
++      {base::TaskPriority::USER_VISIBLE,
++       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN});
++  worker_ = std::make_unique<EncoderWorker>(stream_id_, codec_, fps_,
++                                            bitrate_kbps_, chunk_cb_);
++}
++
++VizVideoSession::~VizVideoSession() {
++  Stop();
++}
++
++void VizVideoSession::Start() {
++  if (!capturer_ || stopped_) {
++    return;
++  }
++  capturer_->SetFormat(media::PIXEL_FORMAT_I420);
++  capturer_->SetMinCapturePeriod(base::Hertz(fps_));
++  capturer_->SetMinSizeChangePeriod(base::Milliseconds(250));
++  capturer_->SetResolutionConstraints(gfx::Size(16, 16),
++                                      gfx::Size(max_width_, max_height_), true);
++  capturer_->SetAutoThrottlingEnabled(false);
++  capturer_->Start(this, viz::mojom::BufferFormatPreference::kDefault);
++  capturer_->RequestRefreshFrame();
++}
++
++void VizVideoSession::Configure(int max_width,
++                                int max_height,
++                                int fps,
++                                int bitrate_kbps) {
++  if (max_width > 0) {
++    max_width_ = max_width;
++  }
++  if (max_height > 0) {
++    max_height_ = max_height;
++  }
++  if (fps > 0) {
++    fps_ = fps;
++  }
++  if (bitrate_kbps > 0) {
++    bitrate_kbps_ = bitrate_kbps;
++  }
++  if (capturer_ && !stopped_) {
++    capturer_->SetMinCapturePeriod(base::Hertz(fps_));
++    capturer_->SetResolutionConstraints(
++        gfx::Size(16, 16), gfx::Size(max_width_, max_height_), true);
++    capturer_->RequestRefreshFrame();
++  }
++  if (worker_) {
++    encoder_task_runner_->PostTask(
++        FROM_HERE,
++        base::BindOnce(&EncoderWorker::UpdateBitrate,
++                       base::Unretained(worker_.get()), bitrate_kbps_, fps_));
++  }
++}
++
++void VizVideoSession::Stop() {
++  if (stopped_) {
++    return;
++  }
++  stopped_ = true;
++  if (capturer_) {
++    capturer_->StopAndResetConsumer();
++    capturer_.reset();
++  }
++  if (worker_) {
++    encoder_task_runner_->DeleteSoon(FROM_HERE, std::move(worker_));
++  }
++}
++
++void VizVideoSession::OnFrameCaptured(
++    media::mojom::VideoBufferHandlePtr data,
++    media::mojom::VideoFrameInfoPtr info,
++    const gfx::Rect& content_rect,
++    mojo::PendingRemote<viz::mojom::FrameSinkVideoConsumerFrameCallbacks>
++        callbacks) {
++  mojo::Remote<viz::mojom::FrameSinkVideoConsumerFrameCallbacks> cb_remote(
++      std::move(callbacks));
++  if (stopped_ || !data || !info || !data->is_read_only_shmem_region()) {
++    cb_remote->Done();
++    return;
++  }
++
++  base::ReadOnlySharedMemoryMapping mapping =
++      data->get_read_only_shmem_region().Map();
++  if (!mapping.IsValid() || info->pixel_format != media::PIXEL_FORMAT_I420) {
++    cb_remote->Done();
++    return;
++  }
++
++  const gfx::Size coded_size = info->coded_size;
++  const gfx::Rect visible_rect = info->visible_rect;
++  const gfx::Size natural_size = info->natural_size;
++  const base::TimeDelta ts = info->timestamp;
++
++  const size_t y_stride = static_cast<size_t>(coded_size.width());
++  const size_t uv_width = (y_stride + 1) / 2;
++  const size_t uv_height = (static_cast<size_t>(coded_size.height()) + 1) / 2;
++  const size_t y_size = y_stride * static_cast<size_t>(coded_size.height());
++  const size_t uv_size = uv_width * uv_height;
++  if (mapping.size() < y_size + 2 * uv_size) {
++    cb_remote->Done();
++    return;
++  }
++
++  auto frame = media::VideoFrame::CreateFrame(
++      media::PIXEL_FORMAT_I420, coded_size, visible_rect, natural_size, ts);
++  if (!frame) {
++    cb_remote->Done();
++    return;
++  }
++
++  auto bytes = mapping.GetMemoryAsSpan<uint8_t>();
++  const uint8_t* src_y = bytes.data();
++  const uint8_t* src_u = src_y + y_size;
++  const uint8_t* src_v = src_u + uv_size;
++
++  for (int row = 0; row < coded_size.height(); ++row) {
++    std::memcpy(frame->writable_data(media::VideoFrame::Plane::kY) +
++                    row * frame->stride(media::VideoFrame::Plane::kY),
++                src_y + row * y_stride, y_stride);
++  }
++  for (size_t row = 0; row < uv_height; ++row) {
++    std::memcpy(frame->writable_data(media::VideoFrame::Plane::kU) +
++                    row * frame->stride(media::VideoFrame::Plane::kU),
++                src_u + row * uv_width, uv_width);
++    std::memcpy(frame->writable_data(media::VideoFrame::Plane::kV) +
++                    row * frame->stride(media::VideoFrame::Plane::kV),
++                src_v + row * uv_width, uv_width);
++  }
++
++  cb_remote->Done();
++
++  if (worker_) {
++    encoder_task_runner_->PostTask(
++        FROM_HERE, base::BindOnce(&EncoderWorker::EncodeFrame,
++                                  base::Unretained(worker_.get()),
++                                  std::move(frame)));
++  }
++}
++
++// --- TabAudioSession::AudioEncoderWorker ---
++
++class TabAudioSession::AudioEncoderWorker {
++ public:
++  AudioEncoderWorker(std::string stream_id,
++                     int sample_rate,
++                     int channels,
++                     int bitrate_kbps,
++                     AudioChunkCallback chunk_cb)
++      : stream_id_(std::move(stream_id)),
++        sample_rate_(sample_rate),
++        channels_(channels),
++        bitrate_kbps_(bitrate_kbps),
++        chunk_cb_(std::move(chunk_cb)) {}
++
++  ~AudioEncoderWorker() = default;
++
++  void Init() {
++    encoder_ = std::make_unique<media::AudioOpusEncoder>();
++    media::AudioEncoder::Options opts;
++    opts.codec = media::AudioCodec::kOpus;
++    opts.sample_rate = sample_rate_;
++    opts.channels = channels_;
++    opts.bitrate = bitrate_kbps_ * 1000;
++    media::AudioEncoder::OpusOptions opus_opts;
++    opus_opts.frame_duration = base::Milliseconds(20);
++    opus_opts.signal = media::AudioEncoder::OpusSignal::kAuto;
++    opus_opts.application = media::AudioEncoder::OpusApplication::kAudio;
++    opus_opts.complexity = 5;
++    opus_opts.packet_loss_perc = 0;
++    opus_opts.use_in_band_fec = false;
++    opus_opts.use_dtx = false;
++    opts.opus = opus_opts;
++
++    encoder_->Initialize(
++        opts,
++        base::BindRepeating(&AudioEncoderWorker::OnEncoded,
++                            weak_factory_.GetWeakPtr()),
++        base::BindOnce(
++            [](base::WeakPtr<AudioEncoderWorker> self,
++               media::EncoderStatus st) {
++              if (self && st.is_ok()) {
++                self->ready_ = true;
++              }
++            },
++            weak_factory_.GetWeakPtr()));
++  }
++
++  void Encode(std::unique_ptr<media::AudioBus> bus,
++              base::TimeTicks capture_time,
++              double rms) {
++    last_rms_ = rms;
++    if (!encoder_ || !ready_ || !bus) {
++      return;
++    }
++    encoder_->Encode(std::move(bus), capture_time,
++                     base::BindOnce([](media::EncoderStatus) {}));
++  }
++
++ private:
++  void OnEncoded(media::EncodedAudioBuffer out,
++                 std::optional<media::AudioEncoder::CodecDescription>) {
++    if (out.encoded_data.empty()) {
++      return;
++    }
++    std::vector<uint8_t> bytes(out.encoded_data.begin(),
++                               out.encoded_data.end());
++    chunk_cb_.Run(stream_id_, std::move(bytes), sample_rate_, channels_,
++                  last_rms_);
++  }
++
++  std::string stream_id_;
++  int sample_rate_;
++  int channels_;
++  int bitrate_kbps_;
++  AudioChunkCallback chunk_cb_;
++  std::unique_ptr<media::AudioOpusEncoder> encoder_;
++  bool ready_ = false;
++  double last_rms_ = 0.0;
++  base::WeakPtrFactory<AudioEncoderWorker> weak_factory_{this};
++};
++
++// --- TabAudioSession ---
++
++TabAudioSession::TabAudioSession(const std::string& stream_id,
++                                 content::WebContents* wc,
++                                 const std::string& format,
++                                 int bitrate_kbps,
++                                 int sample_rate,
++                                 int channels,
++                                 bool mute_local_output,
++                                 AudioChunkCallback chunk_cb)
++    : stream_id_(stream_id),
++      audio_group_id_(wc ? wc->GetAudioGroupId() : base::UnguessableToken()),
++      format_(format.empty() ? "ogg" : format),
++      bitrate_kbps_(bitrate_kbps > 0 ? bitrate_kbps : 48),
++      sample_rate_(sample_rate > 0 ? sample_rate : 48000),
++      channels_(channels > 0 ? channels : 2),
++      mute_local_output_(mute_local_output),
++      chunk_cb_(std::move(chunk_cb)) {
++  encode_task_runner_ = base::ThreadPool::CreateSequencedTaskRunner(
++      {base::TaskPriority::USER_VISIBLE,
++       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN});
++}
++
++TabAudioSession::~TabAudioSession() {
++  Stop();
++}
++
++void TabAudioSession::Start() {
++  if (stopped_ || audio_group_id_.is_empty()) {
++    return;
++  }
++
++  mojo::PendingRemote<media::mojom::AudioStreamFactory> factory_for_ipc;
++  content::GetAudioServiceStreamFactoryBinder().Run(
++      factory_for_ipc.InitWithNewPipeAndPassReceiver());
++
++  if (mute_local_output_) {
++    content::GetAudioServiceStreamFactoryBinder().Run(
++        stream_factory_.BindNewPipeAndPassReceiver());
++    stream_factory_->BindMuter(muter_.BindNewEndpointAndPassReceiver(),
++                               audio_group_id_);
++  }
++
++  const int frames_per_buffer = sample_rate_ / 100;  // 10ms frames (480 @ 48kHz)
++  const media::ChannelLayout layout =
++      (channels_ == 1) ? media::CHANNEL_LAYOUT_MONO : media::CHANNEL_LAYOUT_STEREO;
++  media::AudioParameters params(media::AudioParameters::AUDIO_PCM_LOW_LATENCY,
++                                {layout, channels_}, sample_rate_,
++                                frames_per_buffer);
++
++  if (format_ == "ogg" || format_ == "webm") {
++    audio_worker_ = std::make_unique<AudioEncoderWorker>(
++        stream_id_, sample_rate_, channels_, bitrate_kbps_, chunk_cb_);
++    encode_task_runner_->PostTask(
++        FROM_HERE, base::BindOnce(&AudioEncoderWorker::Init,
++                                  base::Unretained(audio_worker_.get())));
++  }
++
++  auto ipc = std::make_unique<TabLoopbackIPC>(std::move(factory_for_ipc),
++                                              audio_group_id_);
++  audio_device_ = base::MakeRefCounted<media::AudioInputDevice>(
++      std::move(ipc), media::AudioInputDevice::Purpose::kLoopback,
++      media::AudioInputDevice::DeadStreamDetection::kDisabled);
++  audio_device_->Initialize(params, this);
++  audio_device_->Start();
++}
++
++void TabAudioSession::Stop() {
++  if (stopped_) {
++    return;
++  }
++  stopped_ = true;
++  if (audio_device_) {
++    audio_device_->Stop();
++    audio_device_.reset();
++  }
++  muter_.reset();
++  stream_factory_.reset();
++  if (audio_worker_) {
++    encode_task_runner_->DeleteSoon(FROM_HERE, std::move(audio_worker_));
++  }
++}
++
++void TabAudioSession::Capture(const media::AudioBus* audio_source,
++                              base::TimeTicks audio_capture_time,
++                              const media::AudioGlitchInfo& glitch_info,
++                              double volume) {
++  if (stopped_ || !audio_source || audio_source->frames() == 0) {
++    return;
++  }
++  double sum_sq = 0.0;
++  const int ch = audio_source->channels();
++  const int frames = audio_source->frames();
++  for (int c = 0; c < ch; ++c) {
++    const auto p = audio_source->channel(c);
++    for (int i = 0; i < frames; ++i) {
++      const double v = static_cast<double>(p[i]);
++      sum_sq += v * v;
++    }
++  }
++  const double rms = std::sqrt(sum_sq / std::max(1, ch * frames));
++
++  if (format_ == "wav" || format_ == "pcm16") {
++    std::vector<uint8_t> pcm(static_cast<size_t>(frames) * ch * 2);
++    size_t idx = 0;
++    for (int i = 0; i < frames; ++i) {
++      for (int c = 0; c < ch; ++c) {
++        const float clamped =
++            std::clamp(audio_source->channel(c)[i], -1.0f, 1.0f);
++        const int16_t s = static_cast<int16_t>(clamped * 32767.0f);
++        pcm[idx++] = static_cast<uint8_t>(s & 0xFF);
++        pcm[idx++] = static_cast<uint8_t>((s >> 8) & 0xFF);
++      }
++    }
++    chunk_cb_.Run(stream_id_, std::move(pcm), sample_rate_, channels_, rms);
++    return;
++  }
++
++  if (audio_worker_) {
++    auto copy = media::AudioBus::Create(ch, frames);
++    audio_source->CopyTo(copy.get());
++    encode_task_runner_->PostTask(
++        FROM_HERE,
++        base::BindOnce(&AudioEncoderWorker::Encode,
++                       base::Unretained(audio_worker_.get()), std::move(copy),
++                       audio_capture_time, rms));
++  }
++}
++
++}  // namespace argentum
