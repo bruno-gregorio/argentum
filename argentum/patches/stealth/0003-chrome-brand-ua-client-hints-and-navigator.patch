@@ -1,0 +1,272 @@
+--- a/components/embedder_support/BUILD.gn
++++ b/components/embedder_support/BUILD.gn
+@@ -58,6 +58,7 @@
+   deps = [
+     ":embedder_support",
+     "//build:branding_buildflags",
++    "//components/argentum:mask_config",
+     "//components/version_info",
+     "//net",
+     "//third_party/blink/public/common:headers",
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -25,6 +25,7 @@
+ #include "base/system/sys_info.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++#include "components/argentum/mask_config.h"
+ #include "components/embedder_support/switches.h"
+ #include "components/version_info/version_info.h"
+ #include "net/http/http_util.h"
+@@ -159,9 +160,7 @@
+   bool parse_result = base::StringToInt(major_version, &major_version_number);
+   DCHECK(parse_result);
+   std::optional<std::string> brand;
+-#if !BUILDFLAG(CHROMIUM_BRANDING)
+-  brand = version_info::GetProductName();
+-#endif
++  brand = "Google Chrome";
+ 
+   std::string brand_version =
+       output_version_type == blink::UserAgentBrandVersionType::kFullVersion
+@@ -448,9 +447,6 @@
+ // depending on the Reduce User-Agent reduction phase features.
+ std::string GetUserAgentInternal() {
+   std::string product = GetProductAndVersion();
+-  if (base::CommandLine::ForCurrentProcess()->HasSwitch(kHeadless)) {
+-    product.insert(0, "Headless");
+-  }
+ 
+ #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+   if (base::CommandLine::ForCurrentProcess()->HasSwitch(kUseMobileUserAgent)) {
+@@ -485,6 +481,11 @@
+ }
+ 
+ std::string GetUserAgent() {
++  const auto& cfg = argentum::GetMaskConfig();
++  if (!cfg.navigator.user_agent.empty()) {
++    return cfg.navigator.user_agent;
++  }
++
+   std::optional<std::string> custom_ua = GetUserAgentFromCommandLine();
+   if (custom_ua.has_value()) {
+     return custom_ua.value();
+@@ -645,6 +646,20 @@
+   metadata.mobile = GetMobileBitForUAMetadata();
+   metadata.platform = GetPlatformForUAMetadata();
+ 
++  const auto& ch = argentum::GetMaskConfig().client_hints;
++  if (!ch.brands.empty()) {
++    metadata.brand_version_list.clear();
++    for (const auto& bv : ch.brands) {
++      metadata.brand_version_list.emplace_back(bv.brand, bv.version);
++    }
++  }
++  if (!ch.platform.empty()) {
++    metadata.platform = ch.platform;
++  }
++  if (ch.mobile.has_value()) {
++    metadata.mobile = *ch.mobile;
++  }
++
+   // For users providing a valid user-agent override via the command line:
+   // If kUACHOverrideBlank is enabled, set user-agent metadata with the
+   // default blank values, otherwise return the default UserAgentMetadata values
+@@ -672,6 +687,37 @@
+   metadata.bitness = GetCpuBitness();
+   metadata.wow64 = IsWoW64();
+   metadata.platform_version = GetPlatformVersion();
++
++  if (!ch.full_version.empty()) {
++    metadata.full_version = ch.full_version;
++  }
++  if (!ch.brands.empty()) {
++    metadata.brand_full_version_list.clear();
++    for (const auto& bv : ch.brands) {
++      std::string ver = bv.version;
++      if (bv.brand == "Chromium" || bv.brand == "Google Chrome") {
++        if (!metadata.full_version.empty()) {
++          ver = metadata.full_version;
++        }
++      } else if (ver.find('.') == std::string::npos) {
++        ver += ".0.0.0";
++      }
++      metadata.brand_full_version_list.emplace_back(bv.brand, std::move(ver));
++    }
++  }
++  if (!ch.architecture.empty()) {
++    metadata.architecture = ch.architecture;
++  }
++  if (!ch.bitness.empty()) {
++    metadata.bitness = ch.bitness;
++  }
++  if (ch.model.has_value()) {
++    metadata.model = *ch.model;
++  }
++  if (ch.platform_version.has_value()) {
++    metadata.platform_version = *ch.platform_version;
++  }
++  metadata.form_factors = GetFormFactorsClientHint(metadata, metadata.mobile);
+   return metadata;
+ }
+ 
+--- a/chrome/browser/net/BUILD.gn
++++ b/chrome/browser/net/BUILD.gn
+@@ -199,6 +199,7 @@
+     "//components/country_codes",
+     "//components/domain_reliability",
+     "//components/domain_reliability:prefs",
++    "//components/argentum:mask_config",
+     "//components/embedder_support",
+     "//components/embedder_support:user_agent",
+     "//components/enterprise",
+--- a/chrome/browser/net/profile_network_context_service.cc
++++ b/chrome/browser/net/profile_network_context_service.cc
+@@ -53,6 +53,7 @@
+ #include "chrome/common/chrome_features.h"
+ #include "chrome/common/chrome_paths_internal.h"
+ #include "chrome/common/pref_names.h"
++#include "components/argentum/mask_config.h"
+ #include "chrome/common/webui_url_constants.h"
+ #include "components/certificate_transparency/pref_names.h"
+ #include "components/content_settings/core/browser/cookie_settings.h"
+@@ -709,6 +710,11 @@
+ }
+ 
+ std::string ProfileNetworkContextService::ComputeAcceptLanguage() const {
++  const auto& cfg = argentum::GetMaskConfig();
++  if (!cfg.navigator.languages.empty()) {
++    return ComputeAcceptLanguageFromPref(
++        base::JoinString(cfg.navigator.languages, ","));
++  }
+   return ComputeAcceptLanguageFromPref(language::GetLanguagesWithMaxCount(
+       profile_->IsOffTheRecord()
+           ? language::GetIncognitoLanguageList(pref_accept_language_.GetValue())
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1422,6 +1422,7 @@
+     "//components/tracing:background_tracing_utils",
+     "//components/ui_devtools",
+     "//components/ukm",
++    "//components/argentum:mask_config",
+     "//components/ungoogled:ungoogled_switches",
+     "//components/universal_optout",
+     "//components/update_client",
+--- a/chrome/browser/renderer_preferences_util.cc
++++ b/chrome/browser/renderer_preferences_util.cc
+@@ -21,6 +21,7 @@
+ #endif
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/common/pref_names.h"
++#include "components/argentum/mask_config.h"
+ #include "components/autofill/core/common/autofill_prefs.h"
+ #include "components/language/core/browser/language_prefs.h"
+ #include "components/language/core/browser/pref_names.h"
+@@ -205,8 +206,13 @@
+                  &prefs->webrtc_udp_min_port, &prefs->webrtc_udp_max_port);
+   prefs->webrtc_local_ips_allowed_urls = GetLocalIpsAllowedUrls(
+       pref_service->GetList(prefs::kWebRtcLocalIpsAllowedUrls));
+-  prefs->accept_languages = GetLanguageListForProfile(
+-      profile, pref_service->GetString(language::prefs::kAcceptLanguages));
++  const auto& cfg = argentum::GetMaskConfig();
++  if (!cfg.navigator.languages.empty()) {
++    prefs->accept_languages = base::JoinString(cfg.navigator.languages, ",");
++  } else {
++    prefs->accept_languages = GetLanguageListForProfile(
++        profile, pref_service->GetString(language::prefs::kAcceptLanguages));
++  }
+ #if !BUILDFLAG(IS_MAC)
+   prefs->plugin_fullscreen_allowed =
+       pref_service->GetBoolean(prefs::kFullscreenAllowed);
+--- a/third_party/blink/renderer/core/BUILD.gn
++++ b/third_party/blink/renderer/core/BUILD.gn
+@@ -411,6 +411,7 @@
+     ":make_deprecation_info",
+     ":xml_ffi",
+     "//base",
++    "//components/argentum:mask_config",
+     "//components/paint_preview/common",
+     "//components/performance_manager/public/mojom:mojom_blink",
+     "//components/shared_highlighting/core/common",
+--- a/third_party/blink/renderer/core/execution_context/navigator_base.cc
++++ b/third_party/blink/renderer/core/execution_context/navigator_base.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/feature_list.h"
+ #include "build/build_config.h"
++#include "components/argentum/mask_config.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/frame/navigator_concurrent_hardware.h"
+@@ -67,6 +68,10 @@
+ }
+ 
+ String NavigatorBase::platform() const {
++  const auto& cfg = argentum::GetMaskConfig();
++  if (!cfg.navigator.platform.empty()) {
++    return String::FromUtf8(cfg.navigator.platform);
++  }
+ #if BUILDFLAG(IS_ANDROID)
+   // We need to check the ReduceUserAgentMinorVersion feature flag for
+   // Android WebView, which does not currently ship a reduced User-Agent.
+@@ -85,6 +90,11 @@
+ }
+ 
+ unsigned int NavigatorBase::hardwareConcurrency() const {
++  const auto& cfg = argentum::GetMaskConfig();
++  if (cfg.navigator.hardware_concurrency.has_value() &&
++      *cfg.navigator.hardware_concurrency > 0) {
++    return static_cast<unsigned int>(*cfg.navigator.hardware_concurrency);
++  }
+   if (base::FeatureList::IsEnabled(blink::features::kReducedSystemInfo))
+     return 2;
+   unsigned int hardware_concurrency =
+--- a/third_party/blink/renderer/core/frame/navigator_device_memory.cc
++++ b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/frame/navigator_device_memory.h"
+ 
++#include "components/argentum/mask_config.h"
+ #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+@@ -12,6 +13,11 @@
+ namespace blink {
+ 
+ float NavigatorDeviceMemory::deviceMemory() const {
++  const auto& cfg = argentum::GetMaskConfig();
++  if (cfg.navigator.device_memory.has_value() &&
++      *cfg.navigator.device_memory > 0) {
++    return static_cast<float>(*cfg.navigator.device_memory);
++  }
+   return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
+ }
+ 
+--- a/third_party/blink/renderer/core/frame/navigator_language.cc
++++ b/third_party/blink/renderer/core/frame/navigator_language.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/frame/navigator_language.h"
+ 
++#include "components/argentum/mask_config.h"
+ #include "third_party/blink/renderer/core/probe/core_probes.h"
+ #include "third_party/blink/renderer/platform/language.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
+@@ -75,6 +76,16 @@
+     return;
+   }
+ 
++  const auto& cfg = argentum::GetMaskConfig();
++  if (!cfg.navigator.languages.empty()) {
++    languages_.clear();
++    for (const std::string& lang : cfg.navigator.languages) {
++      languages_.push_back(String::FromUtf8(lang));
++    }
++    languages_dirty_ = false;
++    return;
++  }
++
+   if (languages_dirty_) {
+     languages_ = ParseAndSanitize(GetAcceptLanguages());
+     languages_dirty_ = false;

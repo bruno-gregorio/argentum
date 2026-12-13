@@ -1,1 +1,4 @@
 # Cross-platform Argentum patches applied on all target OSes after upstream patches.
+stealth/0001-add-argentum-mask-config.patch
+stealth/0002-automation-cdp-and-headless-stealth.patch
+stealth/0003-chrome-brand-ua-client-hints-and-navigator.patch
