@@ -41,6 +41,7 @@ type LauncherOptions struct {
 	MCPMaxTabsAgent   int
 	MCPMaxTotalTabs   int
 	MCPStdio          bool
+	MCPIsolated       bool
 	MCPAgentID        string
 	MCPSessionKey     string
 }
@@ -137,6 +138,8 @@ func ParseFlags(args []string) (LauncherOptions, []string, error) {
 			opts.DisableMCP = true
 		case arg == "--mcp-stdio":
 			opts.MCPStdio = true
+		case arg == "--mcp-isolated":
+			opts.MCPIsolated = true
 		case arg == "--mcp-port" || strings.HasPrefix(arg, "--mcp-port="):
 			val, nextI, err := readValue(i, "--mcp-port")
 			if err != nil {

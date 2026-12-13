@@ -308,3 +308,58 @@ func TestMCP_PointerLockNativeRelativeDeltas(t *testing.T) {
 		t.Fatalf("expected native ControlBridge mouse_move_relative events to have isTrusted=true")
 	}
 }
+
+func TestMCP_InputSequenceWithPercentDragAndDrop(t *testing.T) {
+	srv := httptest.NewServer(detectserver.NewHandler())
+	defer srv.Close()
+
+	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
+		MCPPort:    0,
+		Caps:       "all",
+		WaitForMCP: true,
+		Headless:   true,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	c := newInitializedMCPClient(t, ctx, inst, "agent-seq-dnd", "task-1")
+	var tab struct {
+		ID string `json:"tab_id"`
+	}
+	mustCallToolJSON(t, ctx, c, "tab_create", map[string]any{"url": srv.URL + "/sites/mcp/input"}, &tab)
+	mustCallToolJSON(t, ctx, c, "wait_for", map[string]any{"tab_id": tab.ID, "selector": "#pad"}, nil)
+
+	var padBox struct {
+		PctX float64 `json:"percent_x"`
+		PctY float64 `json:"percent_y"`
+	}
+	mustCallToolJSON(t, ctx, c, "element_box", map[string]any{"tab_id": tab.ID, "selector": "#pad"}, &padBox)
+
+	mustCallToolJSON(t, ctx, c, "input_sequence", map[string]any{
+		"tab_id": tab.ID,
+		"steps": []map[string]any{
+			{"at_ms": 0, "type": "key_down", "key": "ShiftLeft"},
+			{
+				"at_ms":       20,
+				"type":        "drag_and_drop",
+				"mode":        "pointer",
+				"coord_unit":  "percent",
+				"start_x":     padBox.PctX - 4,
+				"start_y":     padBox.PctY - 4,
+				"end_x":       padBox.PctX + 4,
+				"end_y":       padBox.PctY + 4,
+				"steps":       8,
+				"duration_ms": 80,
+			},
+			{"at_ms": 140, "type": "key_up", "key": "ShiftLeft"},
+		},
+	}, nil)
+
+	snap := readInputSnapshot(t, ctx, c, tab.ID)
+	if !snap.PointerDragComplete || snap.PointerMovesWithBtn < 4 {
+		t.Fatalf("expected input_sequence drag_and_drop completion, got %+v", snap)
+	}
+	if len(snap.Held) != 0 {
+		t.Fatalf("expected all keys released after sequence, got %v", snap.Held)
+	}
+}

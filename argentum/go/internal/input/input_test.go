@@ -99,4 +99,52 @@ func TestKeyPressRepeatAndSequenceReleaseAll(t *testing.T) {
 	if err != nil || len(released) != 2 {
 		t.Fatalf("ReleaseAllKeys: %v, err=%v", released, err)
 	}
+
+	// ExecuteSequence supporting drag_and_drop (percent coords) and mouse_wheel.
+	disp.mu.Lock()
+	disp.calls = nil
+	disp.mu.Unlock()
+	err = eng.ExecuteSequence(ctx, tab, []SequenceStep{
+		{
+			AtMs:       &at0,
+			Type:       "drag_and_drop",
+			Mode:       "pointer",
+			StartX:     10,
+			StartY:     20,
+			EndX:       60,
+			EndY:       50,
+			CoordUnit:  "percent",
+			Steps:      3,
+			DurationMs: 15,
+		},
+		{
+			AtMs:      &at30,
+			Type:      "mouse_wheel",
+			X:         50,
+			Y:         50,
+			CoordUnit: "percent",
+			DeltaY:    -120,
+		},
+	}, 1000, 500)
+	if err != nil {
+		t.Fatalf("ExecuteSequence drag+wheel: %v", err)
+	}
+	disp.mu.Lock()
+	var sawMousePressed, sawMouseReleased, sawWheel bool
+	for _, call := range disp.calls {
+		if call.Method == "Input.dispatchMouseEvent" {
+			switch call.Params["type"] {
+			case "mousePressed":
+				sawMousePressed = true
+			case "mouseReleased":
+				sawMouseReleased = true
+			case "mouseWheel":
+				sawWheel = true
+			}
+		}
+	}
+	disp.mu.Unlock()
+	if !sawMousePressed || !sawMouseReleased || !sawWheel {
+		t.Fatalf("expected mousePressed=%v mouseReleased=%v mouseWheel=%v", sawMousePressed, sawMouseReleased, sawWheel)
+	}
 }
