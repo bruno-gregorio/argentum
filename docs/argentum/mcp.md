@@ -23,18 +23,18 @@ Parsed in [`argentum/go/cmd/argentum/launcher.go`](../../argentum/go/cmd/argentu
 
 ## Capabilities & Completeness
 
-- **Stateful & game-grade input**: Persistent held keys with OS key repeat (`autoRepeat`), millisecond-scheduled `input_sequence` (supporting keyboard, mouse clicks/moves, `mouse_wheel`, and `drag_and_drop`), dual-mode pixel + percentage (`0..100`) coordinates, pointer & HTML5 `DataTransfer` + file `drag_and_drop`, touch gestures, and native Pointer Lock `mouse_move_relative`.
+- **Stateful & game-grade input**: Persistent held keys with OS key repeat (`autoRepeat`), millisecond-scheduled `input_sequence` (supporting keyboard, mouse clicks/moves, `mouse_wheel`, and `drag_and_drop`), dual-mode pixel + percentage (`0..100`) coordinates, speed-controlled (`speed` presets `slow`/`normal`/`fast`/`instant` or numeric px/s, `step_delay_ms`, auto-stepping) pointer & HTML5 `DataTransfer` + file `drag_and_drop`, touch gestures, and native Pointer Lock `mouse_move_relative`.
 - **Event-driven modals & transfers**: Scoped pub/sub (`subscriptions/listen` over SSE + inline `pending_events` fallback) for JS `alert`/`confirm`/`prompt`/`beforeunload`, `file_chooser`, `download`, permissions, and HTTP auth with configurable auto-policies.
 - **Shared main window + multi-agent isolation**: The primary agent reuses the main Argentum browser window (`isolated: false` default) with Tab Groups and session isolation hooks (`isolated: true` or `--mcp-isolated` supported on `session_create`/`tab_create`), while additional distinct agents automatically isolate into per-agent `BrowserContext`s (`Target.createBrowserContext`), alongside explicit tab transfer (`tab_transfer`) and TTL-based cooperative tab locking (`tab_lock`/`tab_unlock`).
 - **Strictly on-demand video & audio streaming**: Zero active Chromium capturers when idle (`media_status`).
-  - **Video & Screenshots**: `stream_video_start` supports native WebM (`vp9` / `av1` via `viz::ClientFrameSinkVideoCapturer`) and CDP `mjpeg` / `webp` at `360p`–`1080p` / `native` with mid-stream `stream_video_configure`; `screenshot` and `stream_video_burst` support `webp`/`png`/`jpeg` plus the same `resolution` (`360p`–`1080p`/`native`) and `max_width`/`max_height` scaling controls.
+  - **Video & Screenshots**: `stream_video_start` supports native WebM (`vp9` / `av1` via `viz::ClientFrameSinkVideoCapturer`) and CDP `mjpeg` / `webp` at `360p`–`1080p` / `native` with mid-stream `stream_video_configure`; `screenshot` and `stream_video_burst` capture the unmodified surface first via `ControlBridge` `page.captureScreenshot` (`CopyFromSurface` + Skia post-capture resize, with Go bilinear fallback) so live page content is never resized before capture, supporting `webp`/`png`/`jpeg` plus `resolution` (`360p`–`1080p`/`native`) and `max_width`/`max_height`.
   - **Audio**: `stream_audio_start` (`ogg` Opus / `wav` / `pcm16`) and `audio_capture_clip` (inline MCP `AudioContent`) tap Chromium's pre-mute `CreateLoopbackStream` so agents hear audio even when PC speaker output is muted via `tab_set_muted` or `mute_local_output=true`.
 
 ## Patch Layering
 
 All Chromium patches live additively under `argentum/patches/mcp/` and apply after `foreground-tabs/` in `argentum/patches/series`:
 
-- `0001-add-argentum-control-bridge.patch`: Hooks `ControlBridgeExtraParts` into `chrome_browser_main.cc` / `chrome/browser/BUILD.gn`, adds `ARGENTUM_CDP_PIPE=1` startup/shutdown, Unix socket RPC server, `tab.setMuted`/`tab.getAudioState`, `tab.syncGroup`, `page.executeIsolatedWorld`, and `input.relativeMouseMove`.
+- `0001-add-argentum-control-bridge.patch`: Hooks `ControlBridgeExtraParts` into `chrome_browser_main.cc` / `chrome/browser/BUILD.gn`, adds `ARGENTUM_CDP_PIPE=1` startup/shutdown, Unix socket RPC server, `tab.setMuted`/`tab.getAudioState`, `tab.syncGroup`, `page.executeIsolatedWorld`, `page.captureScreenshot` (post-capture Skia resize + WebP/PNG/JPEG encode), and `input.relativeMouseMove`.
 - `0002-add-on-demand-viz-video-and-audio-loopback.patch`: Adds `VizVideoSession` (`viz::ClientFrameSinkVideoCapturer` -> `VpxVideoEncoder` / `Av1VideoEncoder` -> `WebmMuxer`) and `TabAudioSession` (`CreateLoopbackStream` + optional `BindMuter` -> `AudioOpusEncoder` / PCM16).
 
 ## Verification Workflow
