@@ -8,3 +8,8 @@ stealth/0006-webrtc-ip-spoofing.patch
 stealth/0007-deterministic-canvas-and-audio.patch
 stealth/0008-webgl-and-webgpu-spoofing.patch
 stealth/0009-fonts-media-devices-and-voices.patch
+foreground-tabs/0001-all-tabs-visible.patch
+foreground-tabs/0002-always-focused-pages.patch
+foreground-tabs/0003-disable-occlusion-and-throttling-defaults.patch
+foreground-tabs/0004-disable-discard-and-freezing.patch
+foreground-tabs/0005-prevent-os-focus-stealing.patch

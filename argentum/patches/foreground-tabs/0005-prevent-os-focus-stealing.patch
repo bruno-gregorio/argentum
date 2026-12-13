@@ -1,0 +1,235 @@
+--- a/ui/views/BUILD.gn
++++ b/ui/views/BUILD.gn
+@@ -633,6 +633,7 @@
+   deps = [
+     "//base:i18n",
+     "//cc/paint",
++    "//components/argentum/foreground_switches",
+     "//components/url_formatter",
+     "//mojo/public/cpp/bindings",
+     "//skia",
+--- a/ui/views/widget/widget.cc
++++ b/ui/views/widget/widget.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <optional>
+ #include <set>
++#include <unordered_set>
+ #include <utility>
+ 
+ #include "base/auto_reset.h"
+@@ -13,12 +14,14 @@
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/i18n/rtl.h"
++#include "base/no_destructor.h"
+ #include "base/notreached.h"
+ #include "base/observer_list.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/current_thread.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#include "components/argentum/foreground_switches/foreground_switches.h"
+ #include "ui/accessibility/accessibility_features.h"
+ #include "ui/accessibility/platform/ax_platform.h"
+ #include "ui/base/cursor/cursor.h"
+@@ -105,6 +108,24 @@
+ 
+ namespace {
+ 
++std::unordered_set<const Widget*>& ActiveBrowserWidgets() {
++  static base::NoDestructor<std::unordered_set<const Widget*>> widgets;
++  return *widgets;
++}
++
++void UpdateActiveBrowserWidgetTracking(const Widget* widget, bool active) {
++  auto& set = ActiveBrowserWidgets();
++  if (active) {
++    if (set.insert(widget).second) {
++      argentum::NotifyBrowserWidgetActivationChanged(true);
++    }
++  } else {
++    if (set.erase(widget) > 0) {
++      argentum::NotifyBrowserWidgetActivationChanged(false);
++    }
++  }
++}
++
+ // Create a native widget implementation.
+ // First, use the supplied one if non-NULL.
+ // Finally, make a default one.
+@@ -269,6 +290,7 @@
+ }
+ 
+ Widget::~Widget() {
++  UpdateActiveBrowserWidgetTracking(this, false);
+   CHECK(!on_call_stack_);
+ 
+   // It's illegal for any of the body of this destructor to re-enter this
+@@ -1104,6 +1126,10 @@
+   if (!native_widget_) {
+     return;
+   }
++  if (argentum::ShouldSuppressOSWindowActivation()) {
++    ShowInactive();
++    return;
++  }
+   const ui::Layer* layer = GetLayer();
+   TRACE_EVENT1("views", "Widget::Show", "layer",
+                layer ? layer->name() : "none");
+@@ -1172,6 +1198,9 @@
+ }
+ 
+ void Widget::Activate() {
++  if (argentum::ShouldSuppressOSWindowActivation()) {
++    return;
++  }
+   if (CanActivate() && native_widget_) {
+     native_widget_->Activate();
+   }
+@@ -2034,6 +2063,7 @@
+   if (!ShouldHandleNativeWidgetActivationChanged(active)) {
+     return false;
+   }
++  UpdateActiveBrowserWidgetTracking(this, active);
+ 
+   // On windows we may end up here before we've completed initialization (from
+   // an WM_NCACTIVATE). If that happens the WidgetDelegate likely doesn't know
+--- a/ui/ozone/platform/x11/BUILD.gn
++++ b/ui/ozone/platform/x11/BUILD.gn
+@@ -50,6 +50,7 @@
+   deps = [
+     "//base",
+     "//build:chromecast_buildflags",
++    "//components/argentum/foreground_switches",
+     "//components/viz/common/resources:shared_image_format",
+     "//gpu/vulkan:buildflags",
+     "//net",
+--- a/ui/ozone/platform/x11/x11_window.cc
++++ b/ui/ozone/platform/x11/x11_window.cc
+@@ -16,6 +16,7 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/trace_event/trace_event.h"
++#include "components/argentum/foreground_switches/foreground_switches.h"
+ #include "net/base/network_interfaces.h"
+ #include "third_party/skia/include/core/SkPath.h"
+ #include "third_party/skia/include/core/SkRegion.h"
+@@ -842,6 +843,9 @@
+ }
+ 
+ void X11Window::Activate() {
++  if (argentum::ShouldSuppressOSWindowActivation()) {
++    return;
++  }
+   if (!IsVisible() || !activatable_) {
+     return;
+   }
+--- a/ui/ozone/platform/wayland/BUILD.gn
++++ b/ui/ozone/platform/wayland/BUILD.gn
+@@ -242,6 +242,7 @@
+     "//base",
+     "//build/config/linux/dbus:buildflags",
+     "//build/config/linux/libdrm",
++    "//components/argentum/foreground_switches",
+     "//components/crash/core/common:crash_key",
+     "//components/device_event_log",
+     "//components/exo/wayland/protocol:overlay_prioritizer_protocol",
+@@ -582,6 +583,7 @@
+     ":wayland",
+     "mojom:test_interfaces",
+     "//build/config/linux/libdrm",
++    "//components/argentum/foreground_switches",
+     "//components/crash/core/common:crash_key",
+     "//components/viz/common/resources:shared_image_format",
+     "//testing/gmock",
+--- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
++++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+@@ -15,6 +15,7 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/unguessable_token.h"
++#include "components/argentum/foreground_switches/foreground_switches.h"
+ #include "third_party/skia/include/core/SkPath.h"
+ #include "ui/base/hit_test.h"
+ #include "ui/base/ui_base_features.h"
+@@ -413,6 +414,9 @@
+ }
+ 
+ void WaylandToplevelWindow::Activate() {
++  if (argentum::ShouldSuppressOSWindowActivation()) {
++    return;
++  }
+   if (connection()->xdg_activation()) {
+     if (pending_configure_activation_token_.has_value()) {
+       if (IsSurfaceConfigured()) {
+--- a/ui/views/win/hwnd_message_handler.cc
++++ b/ui/views/win/hwnd_message_handler.cc
+@@ -37,6 +37,7 @@
+ #include "base/win/scoped_gdi_object.h"
+ #include "base/win/win_util.h"
+ #include "base/win/windows_version.h"
++#include "components/argentum/foreground_switches/foreground_switches.h"
+ #include "services/tracing/public/cpp/perfetto/macros.h"
+ #include "third_party/perfetto/protos/perfetto/trace/track_event/chrome_window_handle_event_info.pbzero.h"
+ #include "third_party/skia/include/core/SkPath.h"
+@@ -950,6 +951,9 @@
+ }
+ 
+ void HWNDMessageHandler::Activate() {
++  if (argentum::ShouldSuppressOSWindowActivation()) {
++    return;
++  }
+   if (IsMinimized()) {
+     notify_restore_on_activate_ = true;
+     ::ShowWindow(hwnd(), SW_RESTORE);
+--- a/components/remote_cocoa/app_shim/BUILD.gn
++++ b/components/remote_cocoa/app_shim/BUILD.gn
+@@ -83,6 +83,7 @@
+     ":features",
+     "//base",
+     "//base:i18n",
++    "//components/argentum/foreground_switches",
+     "//components/crash/core/common",
+     "//components/remote_cocoa/common:mojo",
+     "//components/system_media_controls",
+--- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
++++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
+@@ -29,6 +29,7 @@
+ #include "base/strings/sys_string_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
++#include "components/argentum/foreground_switches/foreground_switches.h"
+ #import "components/remote_cocoa/app_shim/NSToolbar+Private.h"
+ #import "components/remote_cocoa/app_shim/bridged_content_view.h"
+ #import "components/remote_cocoa/app_shim/browser_native_widget_window_mac.h"
+@@ -732,7 +733,8 @@
+   // moved to a different display, re-activate it to switch the space to the
+   // active window. (crbug.com/1316543)
+   if ([window_ isKeyWindow] && ![window_ isOnActiveSpace] &&
+-      [window_ screen] != previous_screen) {
++      [window_ screen] != previous_screen &&
++      !(argentum::IsFocusStealingDisabled() && ![NSApp isActive])) {
+     SetVisibilityState(WindowVisibilityState::kShowAndActivateWindow);
+   }
+ }
+@@ -985,7 +987,8 @@
+ 
+   // Don't activate a window during session restore, to avoid switching spaces
+   // (or pulling it out of the dock) during startup.
+-  if (session_restore_in_progress &&
++  if ((session_restore_in_progress ||
++       (argentum::IsFocusStealingDisabled() && ![NSApp isActive])) &&
+       new_state == WindowVisibilityState::kShowAndActivateWindow) {
+     new_state = WindowVisibilityState::kShowInactive;
+   }
+@@ -1009,7 +1012,8 @@
+       // reversed while the app is inactive, AppKit will not send
+       // NSWindowDidBecomeKeyNotification, causing Widget::IsActive() to
+       // incorrectly return false.
+-      if (![window_ activationIndependence]) {
++      if (![window_ activationIndependence] &&
++          !(argentum::IsFocusStealingDisabled() && ![NSApp isActive])) {
+         [NSApp activateIgnoringOtherApps:YES];
+       }
+       [window_ makeKeyAndOrderFront:nil];
