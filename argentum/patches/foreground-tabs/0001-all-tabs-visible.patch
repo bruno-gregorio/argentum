@@ -1,0 +1,179 @@
+--- /dev/null
++++ b/components/argentum/foreground_switches/BUILD.gn
+@@ -0,0 +1,15 @@
++# Copyright 2026 The Argentum Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++component("foreground_switches") {
++  sources = [
++    "foreground_switches.cc",
++    "foreground_switches.h",
++  ]
++
++  defines = [ "IS_ARGENTUM_FOREGROUND_SWITCHES_IMPL" ]
++
++  deps = [ "//base" ]
++}
++
+--- /dev/null
++++ b/components/argentum/foreground_switches/foreground_switches.h
+@@ -0,0 +1,40 @@
++// Copyright 2026 The Argentum Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef COMPONENTS_ARGENTUM_FOREGROUND_SWITCHES_FOREGROUND_SWITCHES_H_
++#define COMPONENTS_ARGENTUM_FOREGROUND_SWITCHES_FOREGROUND_SWITCHES_H_
++
++#include "base/component_export.h"
++
++namespace argentum {
++
++namespace switches {
++
++inline constexpr char kAllTabsForeground[] = "all-tabs-foreground";
++inline constexpr char kDisableAllTabsForeground[] =
++    "disable-all-tabs-foreground";
++inline constexpr char kDisableFocusStealing[] = "disable-focus-stealing";
++inline constexpr char kAllowFocusStealing[] = "allow-focus-stealing";
++
++}  // namespace switches
++
++COMPONENT_EXPORT(ARGENTUM_FOREGROUND_SWITCHES)
++bool IsAllTabsForegroundEnabled();
++
++COMPONENT_EXPORT(ARGENTUM_FOREGROUND_SWITCHES)
++bool IsFocusStealingDisabled();
++
++COMPONENT_EXPORT(ARGENTUM_FOREGROUND_SWITCHES)
++void NotifyBrowserWidgetActivationChanged(bool active);
++
++COMPONENT_EXPORT(ARGENTUM_FOREGROUND_SWITCHES)
++bool IsAnyBrowserWidgetActive();
++
++COMPONENT_EXPORT(ARGENTUM_FOREGROUND_SWITCHES)
++bool ShouldSuppressOSWindowActivation();
++
++}  // namespace argentum
++
++#endif  // COMPONENTS_ARGENTUM_FOREGROUND_SWITCHES_FOREGROUND_SWITCHES_H_
++
+--- /dev/null
++++ b/components/argentum/foreground_switches/foreground_switches.cc
+@@ -0,0 +1,76 @@
++// Copyright 2026 The Argentum Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/argentum/foreground_switches/foreground_switches.h"
++
++#include <atomic>
++#include <string>
++
++#include "base/command_line.h"
++#include "base/strings/string_util.h"
++
++namespace argentum {
++
++namespace {
++
++std::atomic<int> g_active_browser_widgets{0};
++
++bool IsFalseSwitchValue(const std::string& val) {
++  return val == "0" || base::EqualsCaseInsensitiveASCII(val, "false");
++}
++
++}  // namespace
++
++bool IsAllTabsForegroundEnabled() {
++  if (!base::CommandLine::InitializedForCurrentProcess()) {
++    return true;
++  }
++  const base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
++  if (cmd->HasSwitch(switches::kDisableAllTabsForeground)) {
++    return false;
++  }
++  if (cmd->HasSwitch(switches::kAllTabsForeground)) {
++    return !IsFalseSwitchValue(
++        cmd->GetSwitchValueASCII(switches::kAllTabsForeground));
++  }
++  return true;
++}
++
++bool IsFocusStealingDisabled() {
++  if (!base::CommandLine::InitializedForCurrentProcess()) {
++    return true;
++  }
++  const base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
++  if (cmd->HasSwitch(switches::kAllowFocusStealing)) {
++    return false;
++  }
++  if (cmd->HasSwitch(switches::kDisableFocusStealing)) {
++    return !IsFalseSwitchValue(
++        cmd->GetSwitchValueASCII(switches::kDisableFocusStealing));
++  }
++  return true;
++}
++
++void NotifyBrowserWidgetActivationChanged(bool active) {
++  if (active) {
++    g_active_browser_widgets.fetch_add(1, std::memory_order_relaxed);
++    return;
++  }
++  int current = g_active_browser_widgets.load(std::memory_order_relaxed);
++  while (current > 0 &&
++         !g_active_browser_widgets.compare_exchange_weak(
++             current, current - 1, std::memory_order_relaxed)) {
++  }
++}
++
++bool IsAnyBrowserWidgetActive() {
++  return g_active_browser_widgets.load(std::memory_order_relaxed) > 0;
++}
++
++bool ShouldSuppressOSWindowActivation() {
++  return IsFocusStealingDisabled() && !IsAnyBrowserWidgetActive();
++}
++
++}  // namespace argentum
++
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -157,6 +157,7 @@
+     "//cc/animation",
+     "//cc/mojo_embedder",
+     "//cc/paint",
++    "//components/argentum/foreground_switches",
+     "//components/back_forward_cache:enum",
+     "//components/browsing_data/core:cookie_or_cache_deletion_choice",
+     "//components/cbor",
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -55,6 +55,7 @@
+ #include "base/trace_event/trace_session_observer.h"
+ #include "build/build_config.h"
+ #include "cc/input/browser_controls_offset_tag_modifications.h"
++#include "components/argentum/foreground_switches/foreground_switches.h"
+ #include "components/download/public/common/download_stats.h"
+ #include "components/input/cursor_manager.h"
+ #include "components/input/features.h"
+@@ -2892,7 +2893,8 @@
+ }
+ 
+ bool WebContentsImpl::IsBeingVisiblyCaptured() {
+-  return visible_capturer_count_ > 0;
++  return visible_capturer_count_ > 0 ||
++         argentum::IsAllTabsForegroundEnabled();
+ }
+ 
+ void WebContentsImpl::OnCapturerCountChanged() {
+@@ -5314,7 +5316,7 @@
+   // and possibly other elements on the page like canvas, to keep the picture in
+   // picture window up to date.
+   if (visibility == Visibility::VISIBLE || visible_capturer_count_ > 0 ||
+-      web_contents_visible_in_vr) {
++      web_contents_visible_in_vr || argentum::IsAllTabsForegroundEnabled()) {
+     return PageVisibilityState::kVisible;
+   } else if ((!did_first_set_visible_ && initially_hidden_but_painting_) ||
+              hidden_capturer_count_ > 0 || has_picture_in_picture_video_ ||
