@@ -1,0 +1,1323 @@
+package mcp
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/bruno-gregorio/argentum/argentum/go/internal/cdp"
+	"github.com/bruno-gregorio/argentum/argentum/go/internal/control"
+	"github.com/bruno-gregorio/argentum/argentum/go/internal/events"
+	"github.com/bruno-gregorio/argentum/argentum/go/internal/input"
+	"github.com/bruno-gregorio/argentum/argentum/go/internal/media"
+	"github.com/bruno-gregorio/argentum/argentum/go/internal/session"
+)
+
+// ServerConfig configures the bundled Go MCP server.
+type ServerConfig struct {
+	Browser          *cdp.Browser
+	Control          *control.Client
+	Port             int
+	BaseURL          string
+	Capabilities     []string // e.g. ["core"], ["all"], ["input-advanced", "media", "network", "storage", "devtools", "stealth"]
+	AllowUploadDirs  []string
+	DownloadDir      string
+	Quotas           session.Quotas
+	DefaultAgentID   string
+	DefaultStealthOn bool
+}
+
+// CapSet represents enabled optional MCP capability groups.
+type CapSet map[string]bool
+
+// ParseCapabilities parses a comma-separated --mcp-caps list into a CapSet.
+func ParseCapabilities(list []string) CapSet {
+	caps := make(CapSet)
+	for _, raw := range list {
+		for _, item := range strings.Split(raw, ",") {
+			k := strings.ToLower(strings.TrimSpace(item))
+			if k == "" || k == "core" {
+				continue
+			}
+			if k == "all" {
+				for _, g := range []string{"input-advanced", "media", "network", "storage", "devtools", "stealth"} {
+					caps[g] = true
+				}
+				continue
+			}
+			caps[k] = true
+		}
+	}
+	return caps
+}
+
+type mcpSession struct {
+	ID           string
+	AgentID      string
+	SessionKey   string
+	IsAdmin      bool
+	ListenEvents bool
+	ResourceSubs map[string]bool
+	SSECh        chan RPCNotification
+	Done         chan struct{}
+	closeOnce    sync.Once
+}
+
+func (s *mcpSession) close() {
+	s.closeOnce.Do(func() {
+		close(s.Done)
+	})
+}
+
+type netRequestEntry struct {
+	RequestID   string            `json:"request_id"`
+	URL         string            `json:"url"`
+	Method      string            `json:"method"`
+	Type        string            `json:"type,omitempty"`
+	Status      int               `json:"status,omitempty"`
+	StatusText  string            `json:"status_text,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	FailedError string            `json:"failed_error,omitempty"`
+	Timestamp   time.Time         `json:"timestamp"`
+}
+
+type consoleEntry struct {
+	Level     string    `json:"level"`
+	Text      string    `json:"text"`
+	Source    string    `json:"source,omitempty"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+type pendingChooser struct {
+	EventID       string
+	TabID         string
+	CDPSessionID  string
+	BackendNodeID int64
+	Mode          string
+}
+
+type pendingAuth struct {
+	EventID      string
+	TabID        string
+	CDPSessionID string
+	RequestID    string
+	Origin       string
+}
+
+type tabRuntimeState struct {
+	mu          sync.Mutex
+	refs        map[string]int64 // "e1" -> backendDOMNodeId
+	netLogs     []netRequestEntry
+	consoleLogs []consoleEntry
+	tracingData []json.RawMessage
+	tracingDone chan struct{}
+	networkOn   bool
+	consoleOn   bool
+	fetchOn     bool
+}
+
+func newTabRuntimeState() *tabRuntimeState {
+	return &tabRuntimeState{
+		refs: make(map[string]int64),
+	}
+}
+
+// Server exposes Argentum browser automation over MCP Streamable HTTP, stdio, and passive /streams/... routes.
+type Server struct {
+	cfg      ServerConfig
+	caps     CapSet
+	browser  *cdp.Browser
+	ctrl     *control.Client
+	sessions *session.Manager
+	input    *input.Engine
+	events   *events.Broker
+	media    *media.Manager
+
+	downloadDir string
+	unsubCDP    func()
+	unsubCtrl   func()
+
+	mu          sync.RWMutex
+	mcpSessions map[string]*mcpSession
+	tabRuntime  map[string]*tabRuntimeState
+	choosers    map[string]*pendingChooser // eventID -> chooser
+	auths       map[string]*pendingAuth    // eventID -> auth
+	tools       []toolEntry
+	toolMap     map[string]toolEntry
+	seqID       atomic.Int64
+}
+
+type toolEntry struct {
+	Def     ToolDef
+	Cap     string // "" for core
+	Handler func(ctx context.Context, sess *mcpSession, args map[string]any) (ToolCallResult, error)
+}
+
+// NewServer constructs a ready-to-serve Argentum MCP Server.
+func NewServer(cfg ServerConfig) *Server {
+	if cfg.DownloadDir == "" {
+		if tmp, err := os.MkdirTemp("", "argentum-downloads-*"); err == nil {
+			cfg.DownloadDir = tmp
+		}
+	}
+	if cfg.DefaultAgentID == "" {
+		cfg.DefaultAgentID = "default"
+	}
+
+	caps := ParseCapabilities(cfg.Capabilities)
+	pol := events.DefaultPolicyConfig()
+	pol.DownloadDir = cfg.DownloadDir
+
+	s := &Server{
+		cfg:         cfg,
+		caps:        caps,
+		browser:     cfg.Browser,
+		ctrl:        cfg.Control,
+		events:      events.NewBroker(pol),
+		mcpSessions: make(map[string]*mcpSession),
+		tabRuntime:  make(map[string]*tabRuntimeState),
+		choosers:    make(map[string]*pendingChooser),
+		auths:       make(map[string]*pendingAuth),
+	}
+	s.sessions = session.NewManager(cfg.Browser, cfg.Control, cfg.Quotas)
+	s.input = input.NewEngine(&serverInputDispatcher{s: s})
+	s.media = media.NewManager(&serverMediaBackend{s: s})
+
+	s.registerTools()
+
+	if s.browser != nil {
+		s.unsubCDP = s.browser.AddEventHandler(s.handleCDPEvent)
+		if cfg.DownloadDir != "" {
+			_, _ = s.browser.Send(context.Background(), "", "Browser.setDownloadBehavior", map[string]any{
+				"behavior":      "allowAndName",
+				"downloadPath":  cfg.DownloadDir,
+				"eventsEnabled": true,
+			})
+		}
+	}
+	if s.ctrl != nil {
+		s.unsubCtrl = s.ctrl.OnEvent(s.handleControlEvent)
+	}
+
+	// Fan out broker events into subscribed MCP sessions.
+	subCh, _ := s.events.Subscribe("*", "", 256)
+	go s.fanoutLoop(subCh)
+
+	return s
+}
+
+// Close releases CDP/Control subscriptions and stops any active on-demand media streams.
+func (s *Server) Close() {
+	if s.unsubCDP != nil {
+		s.unsubCDP()
+	}
+	if s.unsubCtrl != nil {
+		s.unsubCtrl()
+	}
+	s.mu.Lock()
+	for _, ms := range s.mcpSessions {
+		ms.close()
+	}
+	s.mu.Unlock()
+}
+
+// MediaManager returns the on-demand media manager (for passive route mounting or diagnostics).
+func (s *Server) MediaManager() *media.Manager {
+	return s.media
+}
+
+// Handler returns an http.Handler serving /mcp, /healthz, and passive /streams/... endpoints.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mcp", s.handleMCPHTTP)
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		v, a := s.media.Counts(r.Context())
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":              true,
+			"video_capturers": v,
+			"audio_capturers": a,
+		})
+	})
+	s.media.RegisterRoutes(mux)
+	return mux
+}
+
+func (s *Server) runtimeFor(tabID string) *tabRuntimeState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rt, ok := s.tabRuntime[tabID]
+	if !ok {
+		rt = newTabRuntimeState()
+		s.tabRuntime[tabID] = rt
+	}
+	return rt
+}
+
+func (s *Server) fanoutLoop(ch <-chan events.Event) {
+	for ev := range ch {
+		s.mu.RLock()
+		targets := make([]*mcpSession, 0, len(s.mcpSessions))
+		for _, ms := range s.mcpSessions {
+			if !ms.IsAdmin && ev.AgentID != "" && ms.AgentID != ev.AgentID {
+				continue
+			}
+			if !ms.IsAdmin && ms.SessionKey != "" && ev.SessionKey != "" && ms.SessionKey != ev.SessionKey {
+				continue
+			}
+			if ms.ListenEvents || ms.ResourceSubs["argentum://events/pending"] {
+				targets = append(targets, ms)
+			}
+		}
+		s.mu.RUnlock()
+
+		for _, ms := range targets {
+			if ms.ListenEvents {
+				s.pushNotif(ms, RPCNotification{
+					JSONRPC: "2.0",
+					Method:  "notifications/argentum/event",
+					Params:  ev,
+				})
+			}
+			if ms.ResourceSubs["argentum://events/pending"] {
+				s.pushNotif(ms, RPCNotification{
+					JSONRPC: "2.0",
+					Method:  "notifications/resources/updated",
+					Params:  map[string]any{"uri": "argentum://events/pending"},
+				})
+			}
+		}
+	}
+}
+
+func (s *Server) pushNotif(ms *mcpSession, notif RPCNotification) {
+	select {
+	case <-ms.Done:
+		return
+	case ms.SSECh <- notif:
+	default:
+	}
+}
+
+func (s *Server) handleControlEvent(method string, params json.RawMessage) {
+	switch method {
+	case "tab.audioChanged":
+		var p struct {
+			TargetID string `json:"target_id"`
+			Muted    bool   `json:"muted"`
+			Audible  bool   `json:"audible"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			if tb, ok := s.sessions.LookupByTarget(p.TargetID); ok {
+				s.sessions.UpdateTabMeta(tb.ID, func(t *session.Tab) {
+					t.Muted = p.Muted
+					t.Audible = p.Audible
+				})
+				s.events.Publish(events.Event{
+					Kind:       events.KindTabAudioChanged,
+					AgentID:    tb.AgentID,
+					SessionKey: tb.SessionKey,
+					TabID:      tb.ID,
+					Data:       map[string]any{"muted": p.Muted, "audible": p.Audible},
+				})
+			}
+		}
+	case "media.videoFrame":
+		var p struct {
+			StreamID string `json:"stream_id"`
+			Data     []byte `json:"data"`
+			Width    int    `json:"width"`
+			Height   int    `json:"height"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.StreamID != "" {
+			s.media.PublishNativeVideoFrame(p.StreamID, p.Data, p.Width, p.Height)
+		}
+	case "media.audioChunk":
+		var p struct {
+			StreamID   string  `json:"stream_id"`
+			Data       []byte  `json:"data"`
+			SampleRate int     `json:"sample_rate"`
+			Channels   int     `json:"channels"`
+			RMS        float64 `json:"rms"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.StreamID != "" {
+			s.media.PublishNativeAudioChunk(p.StreamID, p.Data, p.SampleRate, p.Channels, p.RMS)
+		}
+	}
+}
+
+func (s *Server) handleCDPEvent(method, sessionID string, params json.RawMessage) {
+	tab, hasTab := s.sessions.LookupByCDPSession(sessionID)
+
+	switch method {
+	case "Page.javascriptDialogOpening":
+		if !hasTab {
+			return
+		}
+		var p struct {
+			URL               string `json:"url"`
+			Message           string `json:"message"`
+			Type              string `json:"type"`
+			DefaultPrompt     string `json:"defaultPrompt"`
+			HasBrowserHandler bool   `json:"hasBrowserHandler"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil {
+			return
+		}
+		pol := s.events.Policies().Dialog
+		if pol == events.PolicyAutoAccept || pol == events.PolicyAutoDismiss {
+			accept := pol == events.PolicyAutoAccept
+			go func() {
+				_, _ = s.browser.Send(context.Background(), tab.SessionID, "Page.handleJavaScriptDialog", map[string]any{
+					"accept":     accept,
+					"promptText": p.DefaultPrompt,
+				})
+			}()
+			s.events.Publish(events.Event{
+				Kind:       events.KindDialogOpened,
+				AgentID:    tab.AgentID,
+				SessionKey: tab.SessionKey,
+				TabID:      tab.ID,
+				Pending:    false,
+				Resolved:   true,
+				Data: map[string]any{
+					"type":           p.Type,
+					"message":        p.Message,
+					"default_prompt": p.DefaultPrompt,
+					"auto_policy":    string(pol),
+				},
+			})
+			return
+		}
+		s.events.Publish(events.Event{
+			Kind:       events.KindDialogOpened,
+			AgentID:    tab.AgentID,
+			SessionKey: tab.SessionKey,
+			TabID:      tab.ID,
+			Pending:    true,
+			Data: map[string]any{
+				"type":           p.Type,
+				"message":        p.Message,
+				"default_prompt": p.DefaultPrompt,
+				"url":            p.URL,
+			},
+		})
+
+	case "Page.fileChooserOpened":
+		if !hasTab {
+			return
+		}
+		var p struct {
+			BackendNodeID int64  `json:"backendNodeId"`
+			Mode          string `json:"mode"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil {
+			return
+		}
+		ev := s.events.Publish(events.Event{
+			Kind:       events.KindFileChooserOpened,
+			AgentID:    tab.AgentID,
+			SessionKey: tab.SessionKey,
+			TabID:      tab.ID,
+			Pending:    true,
+			Data: map[string]any{
+				"mode":            p.Mode,
+				"backend_node_id": p.BackendNodeID,
+			},
+		})
+		s.mu.Lock()
+		s.choosers[ev.ID] = &pendingChooser{
+			EventID:       ev.ID,
+			TabID:         tab.ID,
+			CDPSessionID:  tab.SessionID,
+			BackendNodeID: p.BackendNodeID,
+			Mode:          p.Mode,
+		}
+		s.mu.Unlock()
+
+	case "Browser.downloadWillBegin":
+		var p struct {
+			FrameID           string `json:"frameId"`
+			GUID              string `json:"guid"`
+			URL               string `json:"url"`
+			SuggestedFilename string `json:"suggestedFilename"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil || p.GUID == "" {
+			return
+		}
+		agentID, sessKey, tabID := s.cfg.DefaultAgentID, "", ""
+		if hasTab {
+			agentID, sessKey, tabID = tab.AgentID, tab.SessionKey, tab.ID
+		} else if tb, ok := s.sessions.LookupByTarget(p.FrameID); ok {
+			agentID, sessKey, tabID = tb.AgentID, tb.SessionKey, tb.ID
+		}
+		savePath := ""
+		if s.downloadDir != "" && p.SuggestedFilename != "" {
+			savePath = filepath.Join(s.downloadDir, filepath.Base(p.SuggestedFilename))
+		}
+		rec := s.events.UpsertDownload(events.DownloadRecord{
+			ID:                p.GUID,
+			GUID:              p.GUID,
+			AgentID:           agentID,
+			SessionKey:        sessKey,
+			TabID:             tabID,
+			URL:               p.URL,
+			SuggestedFilename: p.SuggestedFilename,
+			SavePath:          savePath,
+			State:             "inProgress",
+		})
+		s.events.Publish(events.Event{
+			ID:         "dl-" + p.GUID,
+			Kind:       events.KindDownloadStarted,
+			AgentID:    rec.AgentID,
+			SessionKey: rec.SessionKey,
+			TabID:      rec.TabID,
+			Pending:    false,
+			Data: map[string]any{
+				"download_id":        rec.ID,
+				"url":                rec.URL,
+				"suggested_filename": rec.SuggestedFilename,
+				"save_path":          rec.SavePath,
+			},
+		})
+
+	case "Browser.downloadProgress":
+		var p struct {
+			GUID          string  `json:"guid"`
+			TotalBytes    float64 `json:"totalBytes"`
+			ReceivedBytes float64 `json:"receivedBytes"`
+			State         string  `json:"state"` // inProgress, completed, canceled
+			FilePath      string  `json:"filePath"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil || p.GUID == "" {
+			return
+		}
+		prev, _ := s.events.GetDownload(p.GUID)
+		savePath := p.FilePath
+		if savePath == "" {
+			savePath = prev.SavePath
+		}
+		if savePath == "" && s.downloadDir != "" {
+			// With allowAndName behavior, Chromium writes files named by GUID in downloadPath.
+			cand := filepath.Join(s.downloadDir, p.GUID)
+			if _, err := os.Stat(cand); err == nil {
+				savePath = cand
+			}
+		}
+		rec := s.events.UpsertDownload(events.DownloadRecord{
+			ID:            p.GUID,
+			GUID:          p.GUID,
+			State:         p.State,
+			TotalBytes:    int64(p.TotalBytes),
+			ReceivedBytes: int64(p.ReceivedBytes),
+			SavePath:      savePath,
+		})
+		kind := events.KindDownloadProgress
+		switch p.State {
+		case "completed":
+			kind = events.KindDownloadCompleted
+		case "canceled":
+			kind = events.KindDownloadFailed
+		}
+		s.events.Publish(events.Event{
+			Kind:       kind,
+			AgentID:    rec.AgentID,
+			SessionKey: rec.SessionKey,
+			TabID:      rec.TabID,
+			Data: map[string]any{
+				"download_id":    rec.ID,
+				"state":          rec.State,
+				"total_bytes":    rec.TotalBytes,
+				"received_bytes": rec.ReceivedBytes,
+				"save_path":      rec.SavePath,
+			},
+		})
+
+	case "Fetch.authRequired":
+		if !hasTab {
+			return
+		}
+		var p struct {
+			RequestID string `json:"requestId"`
+			Auth      struct {
+				Origin string `json:"origin"`
+				Realm  string `json:"realm"`
+				Scheme string `json:"scheme"`
+			} `json:"authChallenge"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil {
+			return
+		}
+		ev := s.events.Publish(events.Event{
+			Kind:       events.KindAuthRequired,
+			AgentID:    tab.AgentID,
+			SessionKey: tab.SessionKey,
+			TabID:      tab.ID,
+			Pending:    true,
+			Data: map[string]any{
+				"request_id": p.RequestID,
+				"origin":     p.Auth.Origin,
+				"realm":      p.Auth.Realm,
+				"scheme":     p.Auth.Scheme,
+			},
+		})
+		s.mu.Lock()
+		s.auths[ev.ID] = &pendingAuth{
+			EventID:      ev.ID,
+			TabID:        tab.ID,
+			CDPSessionID: tab.SessionID,
+			RequestID:    p.RequestID,
+			Origin:       p.Auth.Origin,
+		}
+		s.mu.Unlock()
+
+	case "Page.frameNavigated":
+		if !hasTab {
+			return
+		}
+		var p struct {
+			Frame struct {
+				ParentID string `json:"parentId"`
+				URL      string `json:"url"`
+			} `json:"frame"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.Frame.ParentID == "" && p.Frame.URL != "" {
+			s.sessions.UpdateTabMeta(tab.ID, func(t *session.Tab) { t.URL = p.Frame.URL })
+		}
+
+	case "Target.targetInfoChanged":
+		var p struct {
+			TargetInfo struct {
+				TargetID string `json:"targetId"`
+				Title    string `json:"title"`
+				URL      string `json:"url"`
+			} `json:"targetInfo"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			if tb, ok := s.sessions.LookupByTarget(p.TargetInfo.TargetID); ok {
+				s.sessions.UpdateTabMeta(tb.ID, func(t *session.Tab) {
+					if p.TargetInfo.Title != "" {
+						t.Title = p.TargetInfo.Title
+					}
+					if p.TargetInfo.URL != "" {
+						t.URL = p.TargetInfo.URL
+					}
+				})
+			}
+		}
+
+	case "Network.requestWillBeSent":
+		if !hasTab {
+			return
+		}
+		var p struct {
+			RequestID string `json:"requestId"`
+			Type      string `json:"type"`
+			Request   struct {
+				URL     string            `json:"url"`
+				Method  string            `json:"method"`
+				Headers map[string]string `json:"headers"`
+			} `json:"request"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			rt := s.runtimeFor(tab.ID)
+			rt.mu.Lock()
+			rt.netLogs = append(rt.netLogs, netRequestEntry{
+				RequestID: p.RequestID,
+				URL:       p.Request.URL,
+				Method:    p.Request.Method,
+				Type:      p.Type,
+				Headers:   p.Request.Headers,
+				Timestamp: time.Now().UTC(),
+			})
+			if len(rt.netLogs) > 256 {
+				rt.netLogs = rt.netLogs[len(rt.netLogs)-256:]
+			}
+			rt.mu.Unlock()
+		}
+
+	case "Network.responseReceived":
+		if !hasTab {
+			return
+		}
+		var p struct {
+			RequestID string `json:"requestId"`
+			Response  struct {
+				Status     int    `json:"status"`
+				StatusText string `json:"statusText"`
+			} `json:"response"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			rt := s.runtimeFor(tab.ID)
+			rt.mu.Lock()
+			for i := len(rt.netLogs) - 1; i >= 0; i-- {
+				if rt.netLogs[i].RequestID == p.RequestID {
+					rt.netLogs[i].Status = p.Response.Status
+					rt.netLogs[i].StatusText = p.Response.StatusText
+					break
+				}
+			}
+			rt.mu.Unlock()
+		}
+
+	case "Network.loadingFailed":
+		if !hasTab {
+			return
+		}
+		var p struct {
+			RequestID string `json:"requestId"`
+			ErrorText string `json:"errorText"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			rt := s.runtimeFor(tab.ID)
+			rt.mu.Lock()
+			for i := len(rt.netLogs) - 1; i >= 0; i-- {
+				if rt.netLogs[i].RequestID == p.RequestID {
+					rt.netLogs[i].FailedError = p.ErrorText
+					break
+				}
+			}
+			rt.mu.Unlock()
+		}
+
+	case "Log.entryAdded":
+		if !hasTab {
+			return
+		}
+		var p struct {
+			Entry struct {
+				Level  string `json:"level"`
+				Text   string `json:"text"`
+				Source string `json:"source"`
+			} `json:"entry"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			rt := s.runtimeFor(tab.ID)
+			rt.mu.Lock()
+			rt.consoleLogs = append(rt.consoleLogs, consoleEntry{
+				Level:     p.Entry.Level,
+				Text:      p.Entry.Text,
+				Source:    p.Entry.Source,
+				Timestamp: time.Now().UTC(),
+			})
+			if len(rt.consoleLogs) > 256 {
+				rt.consoleLogs = rt.consoleLogs[len(rt.consoleLogs)-256:]
+			}
+			rt.mu.Unlock()
+		}
+
+	case "Runtime.consoleAPICalled":
+		if !hasTab {
+			return
+		}
+		var p struct {
+			Type string `json:"type"`
+			Args []struct {
+				Value       any    `json:"value"`
+				Description string `json:"description"`
+			} `json:"args"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			parts := make([]string, 0, len(p.Args))
+			for _, a := range p.Args {
+				if a.Value != nil {
+					parts = append(parts, fmt.Sprint(a.Value))
+				} else if a.Description != "" {
+					parts = append(parts, a.Description)
+				}
+			}
+			rt := s.runtimeFor(tab.ID)
+			rt.mu.Lock()
+			rt.consoleLogs = append(rt.consoleLogs, consoleEntry{
+				Level:     p.Type,
+				Text:      strings.Join(parts, " "),
+				Source:    "console-api",
+				Timestamp: time.Now().UTC(),
+			})
+			if len(rt.consoleLogs) > 256 {
+				rt.consoleLogs = rt.consoleLogs[len(rt.consoleLogs)-256:]
+			}
+			rt.mu.Unlock()
+		}
+
+	case "Tracing.dataCollected":
+		var p struct {
+			Value []json.RawMessage `json:"value"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			rt := s.runtimeFor("browser")
+			rt.mu.Lock()
+			rt.tracingData = append(rt.tracingData, p.Value...)
+			rt.mu.Unlock()
+		}
+
+	case "Tracing.tracingComplete":
+		rt := s.runtimeFor("browser")
+		rt.mu.Lock()
+		if rt.tracingDone != nil {
+			close(rt.tracingDone)
+			rt.tracingDone = nil
+		}
+		rt.mu.Unlock()
+	}
+}
+
+func randomSessionID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func (s *Server) getOrCreateHTTPSession(r *http.Request) (*mcpSession, bool) {
+	sid := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+	if sid != "" {
+		s.mu.RLock()
+		ms := s.mcpSessions[sid]
+		s.mu.RUnlock()
+		if ms != nil {
+			return ms, false
+		}
+	}
+	agentID := strings.TrimSpace(r.Header.Get("X-Argentum-Agent-Id"))
+	if agentID == "" {
+		agentID = s.cfg.DefaultAgentID
+	}
+	sessKey := strings.TrimSpace(r.Header.Get("X-Argentum-Session-Key"))
+	if sessKey == "" {
+		sessKey = "default"
+	}
+	if sid == "" {
+		sid = randomSessionID()
+	}
+	ms := &mcpSession{
+		ID:           sid,
+		AgentID:      agentID,
+		SessionKey:   sessKey,
+		IsAdmin:      strings.EqualFold(r.Header.Get("X-Argentum-Role"), "admin"),
+		ResourceSubs: make(map[string]bool),
+		SSECh:        make(chan RPCNotification, 128),
+		Done:         make(chan struct{}),
+	}
+	s.mu.Lock()
+	s.mcpSessions[sid] = ms
+	s.mu.Unlock()
+	return ms, true
+}
+
+func (s *Server) disconnectSession(ms *mcpSession) {
+	if ms == nil {
+		return
+	}
+	s.mu.Lock()
+	delete(s.mcpSessions, ms.ID)
+	s.mu.Unlock()
+	ms.close()
+
+	// Release held keys, locks, and on-demand streams only if no other active MCP session owns the same agent_id.
+	s.mu.RLock()
+	stillActive := false
+	for _, other := range s.mcpSessions {
+		if other.AgentID == ms.AgentID {
+			stillActive = true
+			break
+		}
+	}
+	s.mu.RUnlock()
+
+	if !stillActive {
+		ownedTabs := s.sessions.CleanupAgent(ms.AgentID)
+		for _, tid := range ownedTabs {
+			if tb, err := s.sessions.GetTabForAgent(tid, ms.AgentID, true); err == nil {
+				_, _ = s.input.ReleaseAllKeys(context.Background(), input.TabRef{
+					TabID:        tb.ID,
+					TargetID:     tb.TargetID,
+					CDPSessionID: tb.SessionID,
+				})
+			}
+		}
+		s.media.StopAllForAgent(ms.AgentID)
+	}
+}
+
+func (s *Server) handleMCPHTTP(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodDelete:
+		sid := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+		s.mu.RLock()
+		ms := s.mcpSessions[sid]
+		s.mu.RUnlock()
+		if ms != nil {
+			s.disconnectSession(ms)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+
+	case http.MethodGet:
+		sid := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+		s.mu.RLock()
+		ms := s.mcpSessions[sid]
+		s.mu.RUnlock()
+		if ms == nil {
+			http.Error(w, "unknown Mcp-Session-Id", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Mcp-Session-Id", ms.ID)
+		flusher, _ := w.(http.Flusher)
+		_, _ = fmt.Fprintf(w, ": connected\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-ms.Done:
+				return
+			case notif := <-ms.SSECh:
+				b, err := json.Marshal(notif)
+				if err != nil {
+					continue
+				}
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+		}
+
+	case http.MethodPost:
+		body, err := io.ReadAll(io.LimitReader(r.Body, 16*1024*1024))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var req RPCRequest
+		if err := json.Unmarshal(body, &req); err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(RPCResponse{
+				JSONRPC: "2.0",
+				Error:   &RPCError{Code: -32700, Message: "parse error"},
+			})
+			return
+		}
+		ms, _ := s.getOrCreateHTTPSession(r)
+		w.Header().Set("Mcp-Session-Id", ms.ID)
+
+		if len(req.ID) == 0 || string(req.ID) == "null" {
+			s.handleNotification(ms, req)
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+
+		resp := s.handleRequest(r.Context(), ms, req)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// ServeStdio serves MCP JSON-RPC directly over r/w until EOF or ctx cancellation.
+func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer, agentID, sessionKey string) error {
+	if agentID == "" {
+		agentID = s.cfg.DefaultAgentID
+	}
+	if sessionKey == "" {
+		sessionKey = "default"
+	}
+	ms := &mcpSession{
+		ID:           randomSessionID(),
+		AgentID:      agentID,
+		SessionKey:   sessionKey,
+		ResourceSubs: make(map[string]bool),
+		SSECh:        make(chan RPCNotification, 128),
+		Done:         make(chan struct{}),
+	}
+	s.mu.Lock()
+	s.mcpSessions[ms.ID] = ms
+	s.mu.Unlock()
+	defer s.disconnectSession(ms)
+
+	var writeMu sync.Mutex
+	writeLine := func(v any) error {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_, err = w.Write(append(b, '\n'))
+		return err
+	}
+
+	go func() {
+		for {
+			select {
+			case <-ms.Done:
+				return
+			case <-ctx.Done():
+				return
+			case notif := <-ms.SSECh:
+				_ = writeLine(notif)
+			}
+		}
+	}()
+
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for scanner.Scan() {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var req RPCRequest
+		if err := json.Unmarshal(line, &req); err != nil {
+			_ = writeLine(RPCResponse{JSONRPC: "2.0", Error: &RPCError{Code: -32700, Message: "parse error"}})
+			continue
+		}
+		if len(req.ID) == 0 || string(req.ID) == "null" {
+			s.handleNotification(ms, req)
+			continue
+		}
+		resp := s.handleRequest(ctx, ms, req)
+		if err := writeLine(resp); err != nil {
+			return err
+		}
+	}
+	return scanner.Err()
+}
+
+func (s *Server) handleNotification(ms *mcpSession, req RPCRequest) {
+	switch req.Method {
+	case "notifications/initialized":
+		// No-op acknowledgment.
+	}
+}
+
+func (s *Server) handleRequest(ctx context.Context, ms *mcpSession, req RPCRequest) RPCResponse {
+	switch req.Method {
+	case "initialize":
+		var p struct {
+			Meta map[string]any `json:"_meta"`
+		}
+		if json.Unmarshal(req.Params, &p) == nil && p.Meta != nil {
+			if aid, ok := p.Meta["agent_id"].(string); ok && strings.TrimSpace(aid) != "" {
+				ms.AgentID = strings.TrimSpace(aid)
+			}
+			if sk, ok := p.Meta["session_key"].(string); ok && strings.TrimSpace(sk) != "" {
+				ms.SessionKey = strings.TrimSpace(sk)
+			}
+			if role, ok := p.Meta["role"].(string); ok && strings.EqualFold(role, "admin") {
+				ms.IsAdmin = true
+			}
+		}
+		return RPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"protocolVersion": ProtocolVersion,
+				"capabilities": map[string]any{
+					"tools":     map[string]any{"listChanged": false},
+					"resources": map[string]any{"subscribe": true, "listChanged": false},
+					"subscriptions": map[string]any{
+						"events": true,
+					},
+				},
+				"serverInfo": map[string]any{
+					"name":    "argentum-mcp",
+					"version": "1.0.0",
+				},
+			},
+		}
+
+	case "ping":
+		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
+
+	case "tools/list":
+		defs := make([]ToolDef, 0, len(s.tools))
+		for _, te := range s.tools {
+			if te.Cap == "" || s.caps[te.Cap] {
+				defs = append(defs, te.Def)
+			}
+		}
+		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"tools": defs}}
+
+	case "tools/call":
+		var p struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return RPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32602, Message: err.Error()}}
+		}
+		te, ok := s.toolMap[p.Name]
+		if !ok {
+			return RPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32601, Message: fmt.Sprintf("unknown tool %q", p.Name)}}
+		}
+		if te.Cap != "" && !s.caps[te.Cap] {
+			return RPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32601, Message: fmt.Sprintf("tool %q requires capability %q (--mcp-caps)", p.Name, te.Cap)}}
+		}
+		res, err := te.Handler(ctx, ms, p.Arguments)
+		if err != nil {
+			return RPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Result: ToolCallResult{
+					Content: []ContentBlock{{Type: "text", Text: err.Error()}},
+					IsError: true,
+				},
+			}
+		}
+		s.attachPendingSummary(ms, &res)
+		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: res}
+
+	case "resources/list":
+		return RPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"resources": []ResourceDef{
+					{URI: "argentum://tabs", Name: "Tabs", Description: "Tabs visible to current agent", MimeType: "application/json"},
+					{URI: "argentum://sessions", Name: "Sessions", Description: "Active isolated agent sessions", MimeType: "application/json"},
+					{URI: "argentum://events/pending", Name: "Pending Events", Description: "Unresolved dialogs, file choosers, permissions, and auth prompts", MimeType: "application/json"},
+					{URI: "argentum://downloads", Name: "Downloads", Description: "Downloads tracked for current agent", MimeType: "application/json"},
+				},
+			},
+		}
+
+	case "resources/read":
+		var p struct {
+			URI string `json:"uri"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return RPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32602, Message: err.Error()}}
+		}
+		txt, err := s.readResource(ms, p.URI)
+		if err != nil {
+			return RPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32002, Message: err.Error()}}
+		}
+		return RPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"contents": []ResourceContent{{URI: p.URI, MimeType: "application/json", Text: txt}},
+			},
+		}
+
+	case "resources/subscribe":
+		var p struct {
+			URI string `json:"uri"`
+		}
+		if json.Unmarshal(req.Params, &p) == nil && p.URI != "" {
+			ms.ResourceSubs[p.URI] = true
+		}
+		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
+
+	case "resources/unsubscribe":
+		var p struct {
+			URI string `json:"uri"`
+		}
+		if json.Unmarshal(req.Params, &p) == nil && p.URI != "" {
+			delete(ms.ResourceSubs, p.URI)
+		}
+		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
+
+	case "subscriptions/listen":
+		var p struct {
+			Events                bool     `json:"events"`
+			ResourceSubscriptions []string `json:"resourceSubscriptions"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		ms.ListenEvents = true
+		for _, uri := range p.ResourceSubscriptions {
+			ms.ResourceSubs[uri] = true
+		}
+		s.pushNotif(ms, RPCNotification{
+			JSONRPC: "2.0",
+			Method:  "notifications/subscriptions/acknowledged",
+			Params: map[string]any{
+				"events":                true,
+				"resourceSubscriptions": p.ResourceSubscriptions,
+			},
+		})
+		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"acknowledged": true}}
+
+	default:
+		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32601, Message: fmt.Sprintf("method %q not found", req.Method)}}
+	}
+}
+
+func (s *Server) attachPendingSummary(ms *mcpSession, res *ToolCallResult) {
+	if res == nil {
+		return
+	}
+	scopeAgent := ms.AgentID
+	if ms.IsAdmin {
+		scopeAgent = "*"
+	}
+	pending := s.events.Pending(scopeAgent, ms.SessionKey)
+	if len(pending) == 0 {
+		return
+	}
+	b, err := json.Marshal(pending)
+	if err != nil {
+		return
+	}
+	res.Content = append(res.Content, ContentBlock{
+		Type: "text",
+		Text: "pending_events: " + string(b),
+	})
+}
+
+func (s *Server) readResource(ms *mcpSession, uri string) (string, error) {
+	agent := ms.AgentID
+	if ms.IsAdmin {
+		agent = "*"
+	}
+	var v any
+	switch uri {
+	case "argentum://tabs":
+		v = s.sessions.ListTabs(ms.AgentID, "", ms.IsAdmin)
+	case "argentum://sessions":
+		v = s.sessions.ListSessions(ms.AgentID, ms.IsAdmin)
+	case "argentum://events/pending":
+		v = s.events.Pending(agent, ms.SessionKey)
+	case "argentum://downloads":
+		v = s.events.ListDownloads(agent)
+	default:
+		return "", fmt.Errorf("unknown resource %q", uri)
+	}
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// --- Adapter implementations for input.Dispatcher & media.Backend ---
+
+type serverInputDispatcher struct {
+	s *Server
+}
+
+func (d *serverInputDispatcher) SendCDP(ctx context.Context, cdpSessionID, method string, params any) (json.RawMessage, error) {
+	if d.s.browser == nil {
+		return json.RawMessage(`{}`), nil
+	}
+	return d.s.browser.Send(ctx, cdpSessionID, method, params)
+}
+
+func (d *serverInputDispatcher) SubscribeCDPEvents(fn func(method, sessionID string, params json.RawMessage)) func() {
+	if d.s.browser == nil {
+		return func() {}
+	}
+	return d.s.browser.AddEventHandler(fn)
+}
+
+func (d *serverInputDispatcher) RelativeMouseMove(ctx context.Context, targetID string, dx, dy float64) error {
+	if d.s.ctrl != nil && d.s.ctrl.Available() {
+		return d.s.ctrl.DispatchRelativeMouseMove(ctx, targetID, dx, dy)
+	}
+	if d.s.browser == nil {
+		return nil
+	}
+	tb, ok := d.s.sessions.LookupByTarget(targetID)
+	if !ok {
+		return errors.New("target not found for relative mouse move")
+	}
+	// Fallback when ControlBridge C++ patch is not yet loaded: dispatch synthetic mousemove with movementX/Y in page world.
+	_, err := d.s.browser.Send(ctx, tb.SessionID, "Runtime.evaluate", map[string]any{
+		"expression": fmt.Sprintf(`(() => {
+			const target = document.pointerLockElement || document.querySelector('canvas') || document.body;
+			if (!target) return false;
+			target.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, movementX: %v, movementY: %v }));
+			return true;
+		})()`, dx, dy),
+		"returnByValue": true,
+	})
+	return err
+}
+
+type serverMediaBackend struct {
+	s *Server
+}
+
+func (b *serverMediaBackend) SendCDP(ctx context.Context, cdpSessionID, method string, params any) (json.RawMessage, error) {
+	if b.s.browser == nil {
+		return json.RawMessage(`{}`), nil
+	}
+	return b.s.browser.Send(ctx, cdpSessionID, method, params)
+}
+
+func (b *serverMediaBackend) SubscribeCDPEvents(fn func(method, sessionID string, params json.RawMessage)) func() {
+	if b.s.browser == nil {
+		return func() {}
+	}
+	return b.s.browser.AddEventHandler(fn)
+}
+
+func (b *serverMediaBackend) HasControlBridge() bool {
+	return b.s.ctrl != nil && b.s.ctrl.Available()
+}
+
+func (b *serverMediaBackend) StartNativeVideo(ctx context.Context, params map[string]any) (json.RawMessage, error) {
+	if b.s.ctrl == nil {
+		return nil, control.ErrUnavailable
+	}
+	return b.s.ctrl.StartVideoCapture(ctx, params)
+}
+
+func (b *serverMediaBackend) ConfigureNativeVideo(ctx context.Context, params map[string]any) error {
+	if b.s.ctrl == nil {
+		return control.ErrUnavailable
+	}
+	return b.s.ctrl.ConfigureVideoCapture(ctx, params)
+}
+
+func (b *serverMediaBackend) StopNativeVideo(ctx context.Context, streamID string) error {
+	if b.s.ctrl == nil {
+		return control.ErrUnavailable
+	}
+	return b.s.ctrl.StopVideoCapture(ctx, streamID)
+}
+
+func (b *serverMediaBackend) StartNativeAudio(ctx context.Context, params map[string]any) (json.RawMessage, error) {
+	if b.s.ctrl == nil {
+		return nil, control.ErrUnavailable
+	}
+	return b.s.ctrl.StartAudioLoopback(ctx, params)
+}
+
+func (b *serverMediaBackend) StopNativeAudio(ctx context.Context, streamID string) error {
+	if b.s.ctrl == nil {
+		return control.ErrUnavailable
+	}
+	return b.s.ctrl.StopAudioLoopback(ctx, streamID)
+}
+
+func (b *serverMediaBackend) NativeCapturerCounts(ctx context.Context) (int, int, error) {
+	if b.s.ctrl == nil || !b.s.ctrl.Available() {
+		return 0, 0, control.ErrUnavailable
+	}
+	st, err := b.s.ctrl.ActiveCapturerStats(ctx)
+	return st.VideoCapturers, st.AudioCapturers, err
+}
