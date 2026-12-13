@@ -6,7 +6,7 @@ Argentum bundles a pure-Go Model Context Protocol (MCP 2025-03-26) server inside
 
 - **Env-var CDP pipe (`ARGENTUM_CDP_PIPE=1`)**: `ControlBridgeExtraParts` opens Chromium's inherited pipe handler (`FD 3`/`FD 4`) in `PreMainMessageLoopRun`, keeping `--remote-debugging-port` and `--remote-debugging-pipe` off `/proc/<pid>/cmdline`.
 - **`ControlBridge` IPC (`ARGENTUM_CONTROL_SOCKET`)**: An internal UI-thread-dispatched Unix domain socket in Chromium (`chrome/browser/argentum/`) providing isolated-world JS execution, per-tab muting and audibility events, native Tab Group sync, Pointer Lock relative mouse deltas (`ForwardMouseEvent`), and on-demand Viz/Audio capture.
-- **Discovery & stdio proxy**: Running instances advertise their bound URL and `ControlSocket` via `mcp-discovery.json` inside `--user-data-dir` (or config dir); `--mcp-stdio` bridges external stdio MCP clients to that running HTTP sidecar.
+- **Discovery & stdio proxy**: Running instances advertise their bound URL and `ControlSocket` via `argentum-mcp.json` inside `--user-data-dir` (or config dir); `--mcp-stdio` bridges external stdio MCP clients to that running HTTP sidecar.
 
 ## CLI Flags
 
@@ -18,15 +18,16 @@ Parsed in [`argentum/go/cmd/argentum/launcher.go`](../../argentum/go/cmd/argentu
 - `--mcp-stdio`: Runs a transparent JSON-RPC stdio-to-HTTP proxy targeting an existing Argentum instance; accepts `--mcp-agent-id` and `--mcp-session-key`.
 - `--mcp-caps=<groups>`: Comma-separated capability groups (`core`, `input-advanced`, `media`, `network`, `storage`, `devtools`, `stealth`, `all`).
 - `--mcp-allow-upload-dir=<dir>`, `--mcp-download-dir=<dir>`: Restricts file chooser / drag-and-drop uploads and configures per-context downloads.
+- `--mcp-isolated`: Forces every agent (including the first) into its own isolated `BrowserContext` window instead of sharing the main browser window by default.
 - `--mcp-max-sessions`, `--mcp-max-tabs-per-agent`, `--mcp-max-total-tabs`: Bounds multi-agent resource quotas.
 
 ## Capabilities & Completeness
 
-- **Stateful & game-grade input**: Persistent held keys with OS key repeat (`autoRepeat`), millisecond-scheduled `input_sequence`, dual-mode pixel + percentage (`0..100`) coordinates, pointer & HTML5 `DataTransfer` + file `drag_and_drop`, touch gestures, and native Pointer Lock `mouse_move_relative`.
+- **Stateful & game-grade input**: Persistent held keys with OS key repeat (`autoRepeat`), millisecond-scheduled `input_sequence` (supporting keyboard, mouse clicks/moves, `mouse_wheel`, and `drag_and_drop`), dual-mode pixel + percentage (`0..100`) coordinates, pointer & HTML5 `DataTransfer` + file `drag_and_drop`, touch gestures, and native Pointer Lock `mouse_move_relative`.
 - **Event-driven modals & transfers**: Scoped pub/sub (`subscriptions/listen` over SSE + inline `pending_events` fallback) for JS `alert`/`confirm`/`prompt`/`beforeunload`, `file_chooser`, `download`, permissions, and HTTP auth with configurable auto-policies.
-- **Multi-agent isolation**: Isolated per-agent Chromium `BrowserContext` (`Target.createBrowserContext`), per-session Chromium Tab Groups, explicit tab transfer (`tab_transfer`), and TTL-based cooperative tab locking (`tab_lock`/`tab_unlock`).
+- **Shared main window + multi-agent isolation**: The primary agent reuses the main Argentum browser window (`isolated: false` default) with Tab Groups and session isolation hooks (`isolated: true` or `--mcp-isolated` supported on `session_create`/`tab_create`), while additional distinct agents automatically isolate into per-agent `BrowserContext`s (`Target.createBrowserContext`), alongside explicit tab transfer (`tab_transfer`) and TTL-based cooperative tab locking (`tab_lock`/`tab_unlock`).
 - **Strictly on-demand video & audio streaming**: Zero active Chromium capturers when idle (`media_status`).
-  - **Video**: `stream_video_start` supports native WebM (`vp9` / `av1` via `viz::ClientFrameSinkVideoCapturer`) and CDP `mjpeg` / `webp` at `360p`–`1080p` / `native` with mid-stream `stream_video_configure`, plus `webp`/`png`/`jpeg` `screenshot` and `stream_video_burst`.
+  - **Video & Screenshots**: `stream_video_start` supports native WebM (`vp9` / `av1` via `viz::ClientFrameSinkVideoCapturer`) and CDP `mjpeg` / `webp` at `360p`–`1080p` / `native` with mid-stream `stream_video_configure`; `screenshot` and `stream_video_burst` support `webp`/`png`/`jpeg` plus the same `resolution` (`360p`–`1080p`/`native`) and `max_width`/`max_height` scaling controls.
   - **Audio**: `stream_audio_start` (`ogg` Opus / `wav` / `pcm16`) and `audio_capture_clip` (inline MCP `AudioContent`) tap Chromium's pre-mute `CreateLoopbackStream` so agents hear audio even when PC speaker output is muted via `tab_set_muted` or `mute_local_output=true`.
 
 ## Patch Layering
