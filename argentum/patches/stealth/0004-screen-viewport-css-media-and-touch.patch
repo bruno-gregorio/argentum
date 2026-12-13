@@ -1,0 +1,189 @@
+--- a/third_party/blink/renderer/core/frame/screen.cc
++++ b/third_party/blink/renderer/core/frame/screen.cc
+@@ -29,6 +29,7 @@
+ #include "third_party/blink/renderer/core/frame/screen.h"
+ 
+ #include "base/numerics/safe_conversions.h"
++#include "components/argentum/mask_config.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/event_target_names.h"
+@@ -109,6 +110,10 @@
+   if (!DomWindow()) {
+     return unknown_color_depth;
+   }
++  const auto& scr = argentum::GetMaskConfig().screen;
++  if (scr.color_depth.has_value() && *scr.color_depth > 0) {
++    return static_cast<unsigned>(*scr.color_depth);
++  }
+   return GetScreenInfo().depth == 0
+              ? unknown_color_depth
+              : base::saturated_cast<unsigned>(GetScreenInfo().depth);
+@@ -172,6 +177,16 @@
+ gfx::Rect Screen::GetRect(bool available) const {
+   if (!DomWindow())
+     return gfx::Rect();
++  const auto& scr = argentum::GetMaskConfig().screen;
++  if (!available && scr.width.has_value() && scr.height.has_value()) {
++    return gfx::Rect(0, 0, *scr.width, *scr.height);
++  }
++  if (available && (scr.avail_width.has_value() || scr.width.has_value()) &&
++      (scr.avail_height.has_value() || scr.height.has_value())) {
++    int aw = scr.avail_width.has_value() ? *scr.avail_width : *scr.width;
++    int ah = scr.avail_height.has_value() ? *scr.avail_height : *scr.height;
++    return gfx::Rect(0, 0, aw, ah);
++  }
+   LocalFrame* frame = DomWindow()->GetFrame();
+   const display::ScreenInfo& screen_info = GetScreenInfo();
+   gfx::Rect rect = available ? screen_info.available_rect : screen_info.rect;
+--- a/third_party/blink/renderer/core/frame/local_frame.cc
++++ b/third_party/blink/renderer/core/frame/local_frame.cc
+@@ -49,6 +49,7 @@
+ #include "base/unguessable_token.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
++#include "components/argentum/mask_config.h"
+ #include "mojo/public/cpp/base/big_buffer.h"
+ #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+ #include "mojo/public/cpp/system/message_pipe.h"
+@@ -1933,6 +1934,11 @@
+     return 0;
+   }
+ 
++  const auto& scr = argentum::GetMaskConfig().screen;
++  if (scr.device_pixel_ratio.has_value() && *scr.device_pixel_ratio > 0.0) {
++    return *scr.device_pixel_ratio;
++  }
++
+   double ratio = page_->InspectorDeviceScaleFactorOverride();
+   ratio *= LayoutZoomFactor();
+   return ratio;
+--- a/third_party/blink/renderer/core/css/media_values.cc
++++ b/third_party/blink/renderer/core/css/media_values.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/css/media_values.h"
+ 
++#include "components/argentum/mask_config.h"
+ #include "third_party/blink/public/common/css/scripting.h"
+ #include "third_party/blink/renderer/core/css/css_resolution_units.h"
+ #include "third_party/blink/renderer/core/css/css_to_length_conversion_data.h"
+@@ -163,6 +164,10 @@
+ }
+ 
+ int MediaValues::CalculateDeviceWidth(LocalFrame* frame) {
++  const auto& scr = argentum::GetMaskConfig().screen;
++  if (scr.width.has_value() && *scr.width > 0) {
++    return *scr.width;
++  }
+   DCHECK(frame && frame->View() && frame->GetSettings() && frame->GetPage());
+   const display::ScreenInfo& screen_info =
+       frame->GetPage()->GetChromeClient().GetScreenInfo(*frame);
+@@ -175,6 +180,10 @@
+ }
+ 
+ int MediaValues::CalculateDeviceHeight(LocalFrame* frame) {
++  const auto& scr = argentum::GetMaskConfig().screen;
++  if (scr.height.has_value() && *scr.height > 0) {
++    return *scr.height;
++  }
+   DCHECK(frame && frame->View() && frame->GetSettings() && frame->GetPage());
+   const display::ScreenInfo& screen_info =
+       frame->GetPage()->GetChromeClient().GetScreenInfo(*frame);
+@@ -351,22 +360,51 @@
+ 
+ mojom::blink::PointerType MediaValues::CalculatePrimaryPointerType(
+     LocalFrame* frame) {
++  const auto& nav = argentum::GetMaskConfig().navigator;
++  if (nav.max_touch_points.has_value()) {
++    return *nav.max_touch_points > 0
++               ? mojom::blink::PointerType::kPointerCoarseType
++               : mojom::blink::PointerType::kPointerFineType;
++  }
+   DCHECK(frame);
+   DCHECK(frame->GetSettings());
+-  return frame->GetSettings()->GetPrimaryPointerType();
++  mojom::blink::PointerType pt = frame->GetSettings()->GetPrimaryPointerType();
++  if (pt == mojom::blink::PointerType::kPointerNone) {
++    return mojom::blink::PointerType::kPointerFineType;
++  }
++  return pt;
+ }
+ 
+ int MediaValues::CalculateAvailablePointerTypes(LocalFrame* frame) {
++  const auto& nav = argentum::GetMaskConfig().navigator;
++  if (nav.max_touch_points.has_value()) {
++    return *nav.max_touch_points > 0
++               ? static_cast<int>(mojom::blink::PointerType::kPointerCoarseType)
++               : static_cast<int>(mojom::blink::PointerType::kPointerFineType);
++  }
+   DCHECK(frame);
+   DCHECK(frame->GetSettings());
+-  return frame->GetSettings()->GetAvailablePointerTypes();
++  int pts = frame->GetSettings()->GetAvailablePointerTypes();
++  if (pts == static_cast<int>(mojom::blink::PointerType::kPointerNone)) {
++    return static_cast<int>(mojom::blink::PointerType::kPointerFineType);
++  }
++  return pts;
+ }
+ 
+ mojom::blink::HoverType MediaValues::CalculatePrimaryHoverType(
+     LocalFrame* frame) {
++  const auto& nav = argentum::GetMaskConfig().navigator;
++  if (nav.max_touch_points.has_value()) {
++    return *nav.max_touch_points > 0 ? mojom::blink::HoverType::kHoverNone
++                                     : mojom::blink::HoverType::kHoverHoverType;
++  }
+   DCHECK(frame);
+   DCHECK(frame->GetSettings());
+-  return frame->GetSettings()->GetPrimaryHoverType();
++  mojom::blink::HoverType ht = frame->GetSettings()->GetPrimaryHoverType();
++  if (ht == mojom::blink::HoverType::kHoverNone) {
++    return mojom::blink::HoverType::kHoverHoverType;
++  }
++  return ht;
+ }
+ 
+ mojom::blink::OutputDeviceUpdateAbilityType
+@@ -377,9 +415,19 @@
+ }
+ 
+ int MediaValues::CalculateAvailableHoverTypes(LocalFrame* frame) {
++  const auto& nav = argentum::GetMaskConfig().navigator;
++  if (nav.max_touch_points.has_value()) {
++    return *nav.max_touch_points > 0
++               ? static_cast<int>(mojom::blink::HoverType::kHoverNone)
++               : static_cast<int>(mojom::blink::HoverType::kHoverHoverType);
++  }
+   DCHECK(frame);
+   DCHECK(frame->GetSettings());
+-  return frame->GetSettings()->GetAvailableHoverTypes();
++  int hts = frame->GetSettings()->GetAvailableHoverTypes();
++  if (hts == static_cast<int>(mojom::blink::HoverType::kHoverNone)) {
++    return static_cast<int>(mojom::blink::HoverType::kHoverHoverType);
++  }
++  return hts;
+ }
+ 
+ ColorSpaceGamut MediaValues::CalculateColorGamut(LocalFrame* frame) {
+--- a/third_party/blink/renderer/core/events/navigator_events.cc
++++ b/third_party/blink/renderer/core/events/navigator_events.cc
+@@ -30,6 +30,7 @@
+ 
+ #include "third_party/blink/renderer/core/events/navigator_events.h"
+ 
++#include "components/argentum/mask_config.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/navigator.h"
+@@ -38,6 +39,10 @@
+ namespace blink {
+ 
+ int32_t NavigatorEvents::maxTouchPoints(Navigator& navigator) {
++  const auto& nav = argentum::GetMaskConfig().navigator;
++  if (nav.max_touch_points.has_value()) {
++    return *nav.max_touch_points;
++  }
+   LocalDOMWindow* window = navigator.DomWindow();
+   return window ? window->GetFrame()->GetSettings()->GetMaxTouchPoints() : 0;
+ }

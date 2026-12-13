@@ -1,0 +1,172 @@
+--- a/components/argentum/mask_config.cc
++++ b/components/argentum/mask_config.cc
+@@ -5,6 +5,7 @@
+ #include "components/argentum/mask_config.h"
+ 
+ #include <cstdlib>
++#include <ctime>
+ #include <string>
+ #include <string_view>
+ 
+@@ -227,27 +228,40 @@
+ 
+   std::string trimmed;
+   base::TrimWhitespaceASCII(raw_env, base::TRIM_ALL, &trimmed);
+-  if (trimmed.empty() || trimmed.front() == '{') {
++  if (trimmed.empty()) {
+     return;
+   }
+ 
+-  std::string content;
+-  if (!base::ReadFileToString(base::FilePath::FromUTF8Unsafe(trimmed),
+-                              &content)) {
+-    return;
+-  }
++  if (trimmed.front() != '{') {
++    std::string content;
++    if (!base::ReadFileToString(base::FilePath::FromUTF8Unsafe(trimmed),
++                                &content)) {
++      return;
++    }
+ 
+-  std::string trimmed_content;
+-  base::TrimWhitespaceASCII(content, base::TRIM_ALL, &trimmed_content);
+-  if (trimmed_content.empty() || trimmed_content.front() != '{') {
+-    return;
++    std::string trimmed_content;
++    base::TrimWhitespaceASCII(content, base::TRIM_ALL, &trimmed_content);
++    if (trimmed_content.empty() || trimmed_content.front() != '{') {
++      return;
++    }
++
++#if BUILDFLAG(IS_WIN)
++    _putenv_s(kMaskConfigEnvVar, trimmed_content.c_str());
++#else
++    setenv(kMaskConfigEnvVar, trimmed_content.c_str(), 1);
++#endif
+   }
+ 
++  const MaskConfig& cfg = GetMaskConfig();
++  if (!cfg.timezone.empty()) {
+ #if BUILDFLAG(IS_WIN)
+-  _putenv_s(kMaskConfigEnvVar, trimmed_content.c_str());
++    _putenv_s("TZ", cfg.timezone.c_str());
++    _tzset();
+ #else
+-  setenv(kMaskConfigEnvVar, trimmed_content.c_str(), 1);
++    setenv("TZ", cfg.timezone.c_str(), 1);
++    tzset();
+ #endif
++  }
+ }
+ 
+ const MaskConfig& GetMaskConfig() {
+--- a/third_party/blink/renderer/core/timezone/timezone_controller.cc
++++ b/third_party/blink/renderer/core/timezone/timezone_controller.cc
+@@ -6,6 +6,8 @@
+ 
+ #include "base/command_line.h"
+ #include "base/feature_list.h"
++#include "base/no_destructor.h"
++#include "components/argentum/mask_config.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "third_party/blink/public/common/features.h"
+@@ -117,6 +119,19 @@
+   Platform::Current()->GetBrowserInterfaceBroker()->GetInterface(
+       monitor.BindNewPipeAndPassReceiver());
+   monitor->AddClient(instance().receiver_.BindNewPipeAndPassRemote());
++
++  const std::string& tz = argentum::GetMaskConfig().timezone;
++  if (!tz.empty()) {
++    static base::NoDestructor<std::unique_ptr<TimeZoneOverride>>
++        argentum_tz_override;
++    if (!*argentum_tz_override) {
++      TimeZoneOverrideResult result =
++          SetTimeZoneOverride(String::FromUtf8(tz));
++      if (result.status == TimeZoneOverrideStatus::kSuccess) {
++        *argentum_tz_override = std::move(result.handle);
++      }
++    }
++  }
+ }
+ 
+ // static
+--- a/content/renderer/BUILD.gn
++++ b/content/renderer/BUILD.gn
+@@ -248,6 +248,7 @@
+     "//components/viz/client",
+     "//components/viz/common",
+     "//components/vrp_flags:buildflags",
++    "//components/argentum:mask_config",
+     "//content:content_resources",
+     "//content/child",
+     "//content/common",
+--- a/content/renderer/renderer_main.cc
++++ b/content/renderer/renderer_main.cc
+@@ -35,6 +35,7 @@
+ #include "base/timer/hi_res_timer_manager.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#include "components/argentum/mask_config.h"
+ #include "components/performance_manager/scenario_api/performance_scenario_memory.h"
+ #include "components/startup_metric_utils/renderer/startup_metric_utils.h"
+ #include "content/child/memory_coordinator/child_memory_coordinator.h"
+@@ -181,6 +182,17 @@
+   chromeos::system::EnableCoreSchedulingIfAvailable();
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
++  const auto& mask_cfg = argentum::GetMaskConfig();
++  const std::string& mask_locale =
++      !mask_cfg.locale.empty() ? mask_cfg.locale : mask_cfg.navigator.language;
++  if (!mask_locale.empty()) {
++    if (std::optional<base::i18n::LanguageTag> lang_tag =
++            base::i18n::GetLanguageTagFromString(mask_locale)) {
++      base::i18n::SetDefaultIcuLocale(
++          base::i18n::DefaultIcuLocaleSetterKey(), *lang_tag);
++    }
++  }
++
+   InitializeSkia();
+ 
+ #if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
+--- a/services/device/geolocation/BUILD.gn
++++ b/services/device/geolocation/BUILD.gn
+@@ -50,6 +50,7 @@
+   deps = [
+     "//base",
+     "//build/config/linux/dbus:buildflags",
++    "//components/argentum:mask_config",
+     "//components/content_settings/core/common:features",
+     "//components/device_event_log",
+     "//mojo/public/cpp/bindings",
+--- a/services/device/geolocation/geolocation_impl.cc
++++ b/services/device/geolocation/geolocation_impl.cc
+@@ -11,6 +11,8 @@
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/time/time.h"
++#include "components/argentum/mask_config.h"
+ #include "components/content_settings/core/common/features.h"
+ #include "services/device/geolocation/geolocation_context.h"
+ #include "services/device/public/mojom/geoposition.mojom.h"
+@@ -100,6 +102,18 @@
+ 
+   position_callback_ = std::move(callback);
+ 
++  const auto& geo_cfg = argentum::GetMaskConfig().geolocation;
++  if (!position_override_ && geo_cfg.latitude.has_value() &&
++      geo_cfg.longitude.has_value()) {
++    auto pos = mojom::Geoposition::New();
++    pos->latitude = *geo_cfg.latitude;
++    pos->longitude = *geo_cfg.longitude;
++    pos->accuracy = geo_cfg.accuracy.value_or(25.0);
++    pos->timestamp = base::Time::Now();
++    pos->is_precise = true;
++    current_result_ = mojom::GeopositionResult::NewPosition(std::move(pos));
++  }
++
+   if (current_result_) {
+     ReportCurrentPosition();
+   }
