@@ -56,6 +56,8 @@ func NewHandler() http.Handler {
 	mux.HandleFunc("/sites/network-geo/worker.js", handleNetworkGeoWorker)
 	mux.HandleFunc("/sites/foreground-tabs", handleForegroundTabsSite)
 
+	registerMCPRoutes(mux)
+
 	return mux
 }
 
@@ -78,4 +80,3 @@ func handleHeadersAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(snapshotHeaders(r))
 }
-

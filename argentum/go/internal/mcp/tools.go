@@ -881,8 +881,15 @@ func (s *Server) registerNavigationAndInspectionTools() {
 				Result struct {
 					Value json.RawMessage `json:"value"`
 				} `json:"result"`
+				ExceptionDetails any `json:"exceptionDetails"`
 			}
-			_ = json.Unmarshal(raw, &r)
+			if err := json.Unmarshal(raw, &r); err != nil {
+				return ToolCallResult{}, err
+			}
+			if r.ExceptionDetails != nil {
+				b, _ := json.Marshal(r.ExceptionDetails)
+				return ToolCallResult{}, fmt.Errorf("js exception: %s", string(b))
+			}
 			val = r.Result.Value
 		} else {
 			val, err = s.evalIsolated(ctx, tab, expr)
@@ -1637,11 +1644,7 @@ func (s *Server) registerDialogAndTransferTools() {
 			mode = "allowAndName"
 		}
 		if s.browser != nil {
-			params := map[string]any{"behavior": mode, "eventsEnabled": true}
-			if s.downloadDir != "" && mode != "deny" {
-				params["downloadPath"] = s.downloadDir
-			}
-			if _, err := s.browser.Send(ctx, "", "Browser.setDownloadBehavior", params); err != nil {
+			if err := s.sessions.SetDownloadBehavior(ctx, mode, s.downloadDir); err != nil {
 				return ToolCallResult{}, err
 			}
 		}
@@ -1700,7 +1703,14 @@ func (s *Server) registerDialogAndTransferTools() {
 						return ToolCallResult{}, err
 					}
 					if err := os.Rename(src, dst); err != nil {
-						return ToolCallResult{}, err
+						b, rerr := os.ReadFile(src)
+						if rerr != nil {
+							return ToolCallResult{}, err
+						}
+						if werr := os.WriteFile(dst, b, 0o644); werr != nil {
+							return ToolCallResult{}, werr
+						}
+						_ = os.Remove(src)
 					}
 					rec.SavePath = dst
 					rec = s.events.UpsertDownload(rec)

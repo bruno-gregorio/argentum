@@ -269,4 +269,3 @@ func buildSingleEntryMMDB(t *testing.T, ipStr, country, tz string, lat, lon floa
 	writeMetaUint(6)
 	return out.Bytes()
 }
-

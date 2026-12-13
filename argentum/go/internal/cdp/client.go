@@ -624,4 +624,3 @@ func (p *Page) WaitForDetectionResult(ctx context.Context, timeout time.Duration
 		}
 	}
 }
-

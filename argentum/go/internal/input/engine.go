@@ -476,8 +476,8 @@ func (e *Engine) DragAndDrop(ctx context.Context, tab TabRef, opts DragOptions) 
 	// External file drop skips pointer start and dispatches dragEnter -> dragOver -> drop directly with file paths.
 	if len(opts.Files) > 0 {
 		dragData := map[string]any{
-			"items":          []any{},
-			"files":          opts.Files,
+			"items":              []any{},
+			"files":              opts.Files,
 			"dragOperationsMask": 1, // copy
 		}
 		if err := e.dispatchHTML5DropSequence(ctx, tab.CDPSessionID, opts.StartX, opts.StartY, opts.EndX, opts.EndY, opts.Steps, opts.DurationMs, dragData); err != nil {

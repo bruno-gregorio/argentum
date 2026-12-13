@@ -21,6 +21,11 @@ func TestRoutesAndHeaders(t *testing.T) {
 		"/sites/audio-media",
 		"/sites/network-geo",
 		"/sites/foreground-tabs",
+		"/sites/mcp/input",
+		"/sites/mcp/dialogs",
+		"/sites/mcp/media",
+		"/sites/mcp/isolation",
+		"/sites/mcp/game",
 	}
 	for _, route := range htmlRoutes {
 		resp, err := http.Get(srv.URL + route)
@@ -81,4 +86,3 @@ func TestRoutesAndHeaders(t *testing.T) {
 		t.Fatalf("unexpected HeaderSnapshot: %+v", snap)
 	}
 }
-
