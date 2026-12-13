@@ -2,3 +2,6 @@
 stealth/0001-add-argentum-mask-config.patch
 stealth/0002-automation-cdp-and-headless-stealth.patch
 stealth/0003-chrome-brand-ua-client-hints-and-navigator.patch
+stealth/0004-screen-viewport-css-media-and-touch.patch
+stealth/0005-timezone-locale-and-geolocation.patch
+stealth/0006-webrtc-ip-spoofing.patch
