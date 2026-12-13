@@ -10,7 +10,7 @@ Argentum layers downstream changes onto [`ungoogled-chromium`](https://github.co
 
 ## Rebase Conflict Resolution
 
-Query [rebasing.md](rebasing.md) for syncing `master` with upstream and resolving conflicts on intentional root overrides.
+Query [rebasing.md](rebasing.md) for the `master`/`main` branching model, syncing with upstream, and resolving conflicts on intentional root overrides.
 
 ## Inherited Build & Patch Pipeline
 

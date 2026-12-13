@@ -21,7 +21,7 @@ Argentum leaves upstream files untouched wherever possible and places downstream
 
 ## Upstream Rebasing
 
-Query [docs/argentum/rebasing.md](docs/argentum/rebasing.md) for syncing `master` with upstream `ungoogled-chromium` and rebasing Argentum branches.
+Query [docs/argentum/rebasing.md](docs/argentum/rebasing.md) for the `master`/`main` branching model, registered squashable feature branches, and syncing with upstream `ungoogled-chromium`.
 
 ## Building
 
