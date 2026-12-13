@@ -1,0 +1,113 @@
+# Automation Stealth & Fingerprint Masking
+
+Argentum layers C++ engine-level anti-detection hooks (`argentum/patches/stealth/`) and a Go runtime/TDD harness (`argentum/go/`) onto Chromium without altering upstream `patches/`.
+
+## `ARGENTUM_CONFIG` Contract
+
+Runtime identity overrides are passed as JSON via `ARGENTUM_CONFIG` (inline JSON or file path), avoiding command-line leaks and JavaScript prototype wrappers.
+
+```json
+{
+  "seed": 133742,
+  "navigator": {
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+    "platform": "Win32",
+    "language": "en-US",
+    "languages": ["en-US", "en"],
+    "hardwareConcurrency": 8,
+    "deviceMemory": 8,
+    "maxTouchPoints": 0
+  },
+  "clientHints": {
+    "brands": [
+      {"brand": "Chromium", "version": "159"},
+      {"brand": "Google Chrome", "version": "159"},
+      {"brand": "Not_A Brand", "version": "24"}
+    ],
+    "fullVersion": "159.0.8154.58",
+    "platform": "Windows",
+    "platformVersion": "15.0.0",
+    "architecture": "x86",
+    "bitness": "64",
+    "model": "",
+    "mobile": false
+  },
+  "screen": {
+    "width": 1920,
+    "height": 1080,
+    "availWidth": 1920,
+    "availHeight": 1040,
+    "colorDepth": 24,
+    "devicePixelRatio": 1.0
+  },
+  "webgl": {
+    "vendor": "Google Inc. (NVIDIA)",
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "maxTextureSize": 16384,
+    "maxVertexAttribs": 16
+  },
+  "webgpu": {
+    "vendor": "nvidia",
+    "architecture": "ampere",
+    "description": "NVIDIA GeForce RTX 3060"
+  },
+  "audio": {
+    "sampleRate": 44100,
+    "outputLatency": 0.01,
+    "maxChannelCount": 2,
+    "seed": 133742
+  },
+  "canvas": {
+    "seed": 133742
+  },
+  "fonts": {
+    "os": "windows",
+    "allowlist": ["Arial", "Calibri", "Consolas", "Segoe UI", "Times New Roman"]
+  },
+  "mediaDevices": [
+    {"kind": "audioinput", "label": "Microphone (Realtek(R) Audio)", "deviceId": "default", "groupId": "audio-1"},
+    {"kind": "audiooutput", "label": "Speakers (Realtek(R) Audio)", "deviceId": "default", "groupId": "audio-1"},
+    {"kind": "videoinput", "label": "Integrated Webcam (04f2:b6d0)", "deviceId": "cam-1", "groupId": "video-1"}
+  ],
+  "voices": [
+    {"name": "Microsoft David - English (United States)", "lang": "en-US", "localService": true, "default": true}
+  ],
+  "timezone": "America/New_York",
+  "locale": "en-US",
+  "geolocation": {
+    "latitude": 40.7128,
+    "longitude": -74.006,
+    "accuracy": 25.0
+  },
+  "webrtc": {
+    "ipv4": "198.51.100.42",
+    "ipv6": "2001:db8:85a3::8a2e:370:7334"
+  }
+}
+```
+
+## TDD Mock Detection Workflow
+
+1. **Start the mock detection dev server** (interactive HTML UI + machine-readable `window.__DETECTION_RESULT__`):
+
+   ```sh
+   cd argentum/go && go run ./cmd/detect-server
+   ```
+
+2. **Run Go unit tests** (config schema, WebSocket/CDP framing, server routes):
+
+   ```sh
+   cd argentum/go && go test -v ./internal/...
+   ```
+
+3. **Run E2E stealth tests** against `build/src/out/Default/chrome` (or override via `ARGENTUM_BIN`):
+
+   ```sh
+   cd argentum/go && go test -v -timeout 360s ./e2e/...
+   ```
+
+## Related
+
+- [Architecture & Layering](architecture.md) — Ownership boundaries for `argentum/` and upstream paths.
+- [Upstream Sync & Rebasing](rebasing.md) — Branch stacking order and squash workflow.
+
