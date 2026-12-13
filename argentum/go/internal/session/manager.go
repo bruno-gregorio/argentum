@@ -89,13 +89,15 @@ type Manager struct {
 	ctrl    *control.Client
 	quotas  Quotas
 
-	mu       sync.RWMutex
-	nextID   atomic.Int64
-	agents   map[string]*AgentContext // agentID -> AgentContext
-	sessions map[string]*TaskSession  // agentID+"\x00"+sessionKey -> TaskSession
-	tabs     map[string]*Tab          // tabID -> Tab
-	byTarget map[string]string        // targetID -> tabID
-	byCDP    map[string]string        // cdpSessionID -> tabID
+	mu               sync.RWMutex
+	nextID           atomic.Int64
+	downloadBehavior string
+	downloadDir      string
+	agents           map[string]*AgentContext // agentID -> AgentContext
+	sessions         map[string]*TaskSession  // agentID+"\x00"+sessionKey -> TaskSession
+	tabs             map[string]*Tab          // tabID -> Tab
+	byTarget         map[string]string        // targetID -> tabID
+	byCDP            map[string]string        // cdpSessionID -> tabID
 }
 
 // NewManager creates a multi-agent session manager bound to browser (which may be nil in pure-Go unit tests).
@@ -180,7 +182,23 @@ func (m *Manager) EnsureSession(ctx context.Context, agentID, sessionKey, proxy,
 		} else {
 			m.agents[agentID] = ac
 		}
+		dlBehavior, dlDir := m.downloadBehavior, m.downloadDir
 		m.mu.Unlock()
+
+		if m.browser != nil && bcID != "" && (dlBehavior != "" || dlDir != "") {
+			if dlBehavior == "" {
+				dlBehavior = "allowAndName"
+			}
+			params := map[string]any{
+				"behavior":         dlBehavior,
+				"browserContextId": bcID,
+				"eventsEnabled":    true,
+			}
+			if dlDir != "" && dlBehavior != "deny" {
+				params["downloadPath"] = dlDir
+			}
+			_, _ = m.browser.Send(ctx, "", "Browser.setDownloadBehavior", params)
+		}
 	}
 
 	if !sessExists {
@@ -720,6 +738,47 @@ func (m *Manager) evalInTab(ctx context.Context, tab *Tab, expr string) (json.Ra
 		return nil, err
 	}
 	return evalRes.Result.Value, nil
+}
+
+// SetDownloadBehavior configures download behavior on the default context and all active agent BrowserContexts.
+func (m *Manager) SetDownloadBehavior(ctx context.Context, behavior, dir string) error {
+	m.mu.Lock()
+	m.downloadBehavior = behavior
+	m.downloadDir = dir
+	bcIDs := make([]string, 0, len(m.agents))
+	for _, ac := range m.agents {
+		if ac.BrowserContextID != "" {
+			bcIDs = append(bcIDs, ac.BrowserContextID)
+		}
+	}
+	m.mu.Unlock()
+
+	if m.browser == nil {
+		return nil
+	}
+	apply := func(bcID string) error {
+		params := map[string]any{
+			"behavior":      behavior,
+			"eventsEnabled": true,
+		}
+		if bcID != "" {
+			params["browserContextId"] = bcID
+		}
+		if dir != "" && behavior != "deny" {
+			params["downloadPath"] = dir
+		}
+		_, err := m.browser.Send(ctx, "", "Browser.setDownloadBehavior", params)
+		return err
+	}
+	if err := apply(""); err != nil {
+		return err
+	}
+	for _, bcID := range bcIDs {
+		if err := apply(bcID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CleanupAgent releases all locks held by agentID and returns its owned tab IDs for key/stream cleanup.

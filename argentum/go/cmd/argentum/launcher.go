@@ -398,4 +398,3 @@ func setEnv(env []string, key, val string) []string {
 	}
 	return append(env, prefix+val)
 }
-

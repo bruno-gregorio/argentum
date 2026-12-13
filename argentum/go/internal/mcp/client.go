@@ -289,7 +289,7 @@ func (c *Client) ReadResource(ctx context.Context, uri string) ([]ResourceConten
 // SubscribeListen enables unified MCP subscriptions/listen for push events and resource updates.
 func (c *Client) SubscribeListen(ctx context.Context, resourceURIs []string) error {
 	_, err := c.call(ctx, "subscriptions/listen", map[string]any{
-		"events":               true,
+		"events":                true,
 		"resourceSubscriptions": resourceURIs,
 	})
 	return err

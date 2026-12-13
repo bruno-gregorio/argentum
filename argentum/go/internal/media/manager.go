@@ -186,6 +186,7 @@ type VideoStream struct {
 
 	mu          sync.Mutex
 	subscribers map[chan VideoFrame]struct{}
+	lastFrame   *VideoFrame
 	closed      bool
 	unsubCDP    func()
 	stopFn      func()
@@ -198,6 +199,9 @@ func (s *VideoStream) subscribe() (chan VideoFrame, func()) {
 		close(ch)
 		s.mu.Unlock()
 		return ch, func() {}
+	}
+	if s.lastFrame != nil {
+		ch <- *s.lastFrame
 	}
 	s.subscribers[ch] = struct{}{}
 	s.mu.Unlock()
@@ -217,6 +221,8 @@ func (s *VideoStream) publish(frame VideoFrame) {
 	if s.closed {
 		return
 	}
+	cp := frame
+	s.lastFrame = &cp
 	for ch := range s.subscribers {
 		select {
 		case ch <- frame:
@@ -516,6 +522,23 @@ func (m *Manager) StartVideo(ctx context.Context, opts StartVideoOptions) (*Vide
 		st.stopFn = func() {
 			_, _ = m.backend.SendCDP(context.Background(), opts.CDPSessionID, "Page.stopScreencast", nil)
 		}
+		// Seed one immediate frame so static pages or just-connected consumers get a frame without delay.
+		go func() {
+			sCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			shotParams := map[string]any{"format": cdpFormat, "quality": opts.Quality, "optimizeForSpeed": true}
+			if raw, err := m.backend.SendCDP(sCtx, opts.CDPSessionID, "Page.captureScreenshot", shotParams); err == nil {
+				var res struct {
+					Data string `json:"data"`
+				}
+				if json.Unmarshal(raw, &res) == nil && res.Data != "" {
+					if imgBytes, derr := base64.StdEncoding.DecodeString(res.Data); derr == nil {
+						w, h, _ := ImageDimensions(imgBytes)
+						st.publish(VideoFrame{Data: imgBytes, Width: w, Height: h, Timestamp: time.Now().UTC()})
+					}
+				}
+			}
+		}()
 	}
 
 	m.mu.Lock()
@@ -815,7 +838,11 @@ func (m *Manager) handleVideoStream(w http.ResponseWriter, r *http.Request) {
 	if isWebM {
 		w.Header().Set("Content-Type", "video/webm")
 		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
 		flusher, _ := w.(http.Flusher)
+		if flusher != nil {
+			flusher.Flush()
+		}
 		for {
 			select {
 			case <-r.Context().Done():
@@ -838,7 +865,11 @@ func (m *Manager) handleVideoStream(w http.ResponseWriter, r *http.Request) {
 		const boundary = "argentumframe"
 		w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary="+boundary)
 		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
 		flusher, _ := w.(http.Flusher)
+		if flusher != nil {
+			flusher.Flush()
+		}
 		for {
 			select {
 			case <-r.Context().Done():
@@ -914,7 +945,11 @@ func (m *Manager) handleAudioStream(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
+	if flusher != nil {
+		flusher.Flush()
+	}
 
 	var oggWriter *OggOpusWriter
 	if ct == "audio/ogg" {

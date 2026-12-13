@@ -186,6 +186,7 @@ func NewServer(cfg ServerConfig) *Server {
 		browser:     cfg.Browser,
 		ctrl:        cfg.Control,
 		events:      events.NewBroker(pol),
+		downloadDir: cfg.DownloadDir,
 		mcpSessions: make(map[string]*mcpSession),
 		tabRuntime:  make(map[string]*tabRuntimeState),
 		choosers:    make(map[string]*pendingChooser),
@@ -200,11 +201,7 @@ func NewServer(cfg ServerConfig) *Server {
 	if s.browser != nil {
 		s.unsubCDP = s.browser.AddEventHandler(s.handleCDPEvent)
 		if cfg.DownloadDir != "" {
-			_, _ = s.browser.Send(context.Background(), "", "Browser.setDownloadBehavior", map[string]any{
-				"behavior":      "allowAndName",
-				"downloadPath":  cfg.DownloadDir,
-				"eventsEnabled": true,
-			})
+			_ = s.sessions.SetDownloadBehavior(context.Background(), "allowAndName", cfg.DownloadDir)
 		}
 	}
 	if s.ctrl != nil {

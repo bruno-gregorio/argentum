@@ -1,0 +1,175 @@
+package e2e
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bruno-gregorio/argentum/argentum/go/internal/mcp"
+)
+
+func TestMCP_BrowserSpawnsSidecarAndCustomPort(t *testing.T) {
+	port := allocateFreePort(t)
+	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
+		MCPPort:    port,
+		Caps:       "all",
+		WaitForMCP: true,
+		Headless:   true,
+	})
+	if inst.Discovery.Port != port {
+		t.Fatalf("Discovery.Port = %d, want %d", inst.Discovery.Port, port)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// Client 1: Streamable HTTP.
+	cHTTP := newInitializedMCPClient(t, ctx, inst, "agent-http", "task-1")
+	tools, err := cHTTP.ListTools(ctx)
+	if err != nil || len(tools) < 15 {
+		t.Fatalf("ListTools: len=%d err=%v", len(tools), err)
+	}
+
+	// Client 2: --mcp-stdio proxy connecting to the running browser sidecar.
+	proxyCmd := exec.Command(inst.LauncherBin,
+		"--mcp-stdio",
+		"--user-data-dir="+inst.UserDataDir,
+		"--mcp-agent-id=agent-stdio",
+		"--mcp-session-key=task-2",
+	)
+	cStdio, err := mcp.NewStdioClient(proxyCmd)
+	if err != nil {
+		t.Fatalf("NewStdioClient: %v", err)
+	}
+	defer func() { _ = cStdio.Close() }()
+	if err := cStdio.Initialize(ctx); err != nil {
+		t.Fatalf("Stdio Initialize: %v", err)
+	}
+	var sessOut struct {
+		Sessions []any `json:"sessions"`
+	}
+	mustCallToolJSON(t, ctx, cStdio, "session_create", map[string]any{"agent_id": "agent-stdio"}, nil)
+	mustCallToolJSON(t, ctx, cStdio, "session_list", nil, &sessOut)
+	if len(sessOut.Sessions) == 0 {
+		t.Fatal("expected active stdio session")
+	}
+}
+
+func TestMCP_PortBusyAutoIncrementsToNextFree(t *testing.T) {
+	// Reserve 3 consecutive ports: P, P+1, P+2.
+	ln0, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	basePort := ln0.Addr().(*net.TCPAddr).Port
+	ln1, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", basePort+1))
+	if err != nil {
+		_ = ln0.Close()
+		t.Skipf("adjacent port %d busy: %v", basePort+1, err)
+	}
+	defer func() {
+		_ = ln0.Close()
+		_ = ln1.Close()
+	}()
+
+	// 1) Busy P and P+1 -> sidecar automatically falls back to P+2.
+	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
+		MCPPort:    basePort,
+		Caps:       "core",
+		WaitForMCP: true,
+		Headless:   true,
+	})
+	if inst.Discovery.Port != basePort+2 {
+		t.Fatalf("expected fallback port %d, got %d", basePort+2, inst.Discovery.Port)
+	}
+
+	// 2) Exhausted --mcp-max-ports=2 -> MCP fails cleanly while browser stays alive.
+	ln2, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", basePort+2))
+	if err == nil {
+		defer func() { _ = ln2.Close() }()
+		instFail := launchArgentumWithMCP(t, mcpLaunchConfig{
+			MCPPort:     basePort,
+			MCPMaxPorts: 3,
+			WaitForMCP:  false,
+			Headless:    true,
+		})
+		time.Sleep(1200 * time.Millisecond)
+		if _, err := mcp.ReadDiscoveryFile(instFail.UserDataDir); err == nil {
+			t.Fatal("expected no discovery file when all candidate MCP ports are busy")
+		}
+		if instFail.Cmd.ProcessState != nil && instFail.Cmd.ProcessState.Exited() {
+			t.Fatalf("browser should remain running when MCP port binding fails")
+		}
+	}
+}
+
+func TestMCP_DisableMCPFlag(t *testing.T) {
+	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
+		DisableMCP: true,
+		WaitForMCP: false,
+		Headless:   true,
+	})
+	time.Sleep(1 * time.Second)
+	if _, err := mcp.ReadDiscoveryFile(inst.UserDataDir); err == nil {
+		t.Fatal("expected no discovery file when --disable-mcp is passed")
+	}
+}
+
+func TestMCP_CapabilityFlagsGating(t *testing.T) {
+	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
+		MCPPort:    0,
+		Caps:       "core",
+		WaitForMCP: true,
+		Headless:   true,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	c := newInitializedMCPClient(t, ctx, inst, "agent-cap", "t1")
+	tools, err := c.ListTools(ctx)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	for _, tl := range tools {
+		if tl.Name == "stream_video_start" || tl.Name == "network_requests" {
+			t.Fatalf("unexpected gated tool %q in core mode", tl.Name)
+		}
+	}
+	if _, err := c.CallTool(ctx, "stream_video_start", nil); err == nil {
+		t.Fatal("expected error calling gated media tool in core mode")
+	}
+}
+
+func TestMCP_NoOpenDebugPort(t *testing.T) {
+	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
+		MCPPort:    0,
+		Caps:       "core",
+		WaitForMCP: true,
+		Headless:   true,
+	})
+	cmdlinePath := fmt.Sprintf("/proc/%d/cmdline", inst.Discovery.BrowserPID)
+	raw, err := os.ReadFile(cmdlinePath)
+	if err != nil {
+		t.Skipf("cannot read %s: %v", cmdlinePath, err)
+	}
+	cmdline := strings.ReplaceAll(string(raw), "\x00", " ")
+	if strings.Contains(cmdline, "--remote-debugging-port") {
+		t.Fatalf("browser cmdline must not contain --remote-debugging-port: %s", cmdline)
+	}
+
+	// Verify /healthz works on MCP port without DevTools TCP socket.
+	resp, err := http.Get(inst.Discovery.BaseURL + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /healthz = %d", resp.StatusCode)
+	}
+}
