@@ -138,3 +138,99 @@ func TestMCP_ScreenshotsFormatsAndOnDemandVideoStream(t *testing.T) {
 		t.Fatalf("expected 0 video capturers after stop, got %d", status.VideoCapturers)
 	}
 }
+
+func TestMCP_NativeWebMVP9AndAV1VideoStream(t *testing.T) {
+	srv := httptest.NewServer(detectserver.NewHandler())
+	defer srv.Close()
+
+	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
+		MCPPort:    0,
+		Caps:       "all",
+		WaitForMCP: true,
+		Headless:   true,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+
+	c := newInitializedMCPClient(t, ctx, inst, "agent-webm", "task-1")
+	var ctrlStatus struct {
+		ControlBridgeAvailable bool `json:"control_bridge_available"`
+	}
+	mustCallToolJSON(t, ctx, c, "argentum_stealth_status", nil, &ctrlStatus)
+	if !ctrlStatus.ControlBridgeAvailable {
+		t.Fatal("expected ControlBridge C++ backend to be connected")
+	}
+
+	var tab struct {
+		ID string `json:"tab_id"`
+	}
+	mustCallToolJSON(t, ctx, c, "tab_create", map[string]any{"url": srv.URL + "/sites/mcp/media"}, &tab)
+	mustCallToolJSON(t, ctx, c, "wait_for", map[string]any{"tab_id": tab.ID, "selector": "#anim"}, nil)
+
+	for _, tc := range []struct {
+		codec    string
+		codecTag []byte
+		resize   bool
+	}{
+		{codec: "vp9", codecTag: []byte("V_VP9"), resize: true},
+		{codec: "av1", codecTag: []byte("V_AV1"), resize: false},
+	} {
+		var vs struct {
+			StreamID string `json:"stream_id"`
+			WebMURL  string `json:"webm_url"`
+		}
+		mustCallToolJSON(t, ctx, c, "stream_video_start", map[string]any{
+			"tab_id":     tab.ID,
+			"codec":      tc.codec,
+			"resolution": "480p",
+			"fps":        15,
+		}, &vs)
+
+		streamCtx, streamCancel := context.WithTimeout(ctx, 8*time.Second)
+		req, _ := http.NewRequestWithContext(streamCtx, http.MethodGet, vs.WebMURL, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			streamCancel()
+			t.Fatalf("GET WebM(%s): %v", tc.codec, err)
+		}
+		buf := make([]byte, 8192)
+		n, _ := io.ReadAtLeast(resp.Body, buf, 64)
+		_ = resp.Body.Close()
+		streamCancel()
+
+		ebml := []byte{0x1A, 0x45, 0xDF, 0xA3}
+		if !bytes.Contains(buf[:n], ebml) {
+			t.Fatalf("expected EBML header in WebM %s stream (status=%d ct=%q read %d bytes hex=%x str=%q)", tc.codec, resp.StatusCode, resp.Header.Get("Content-Type"), n, buf[:n], string(buf[:n]))
+		}
+		if !bytes.Contains(buf[:n], tc.codecTag) {
+			t.Fatalf("expected %s codec ID in WebM stream (read %d bytes)", string(tc.codecTag), n)
+		}
+
+		if tc.resize {
+			var cfgRes struct {
+				StreamResolution struct {
+					Width  int `json:"width"`
+					Height int `json:"height"`
+				} `json:"stream_resolution"`
+			}
+			mustCallToolJSON(t, ctx, c, "stream_video_configure", map[string]any{
+				"stream_id":  vs.StreamID,
+				"resolution": "720p",
+			}, &cfgRes)
+			if cfgRes.StreamResolution.Width != 1280 || cfgRes.StreamResolution.Height != 720 {
+				t.Fatalf("expected 1280x720 after resize, got %+v", cfgRes.StreamResolution)
+			}
+		}
+
+		mustCallToolJSON(t, ctx, c, "stream_video_stop", map[string]any{"stream_id": vs.StreamID}, nil)
+	}
+
+	var status struct {
+		VideoCapturers int `json:"video_capturers"`
+		AudioCapturers int `json:"audio_capturers"`
+	}
+	mustCallToolJSON(t, ctx, c, "media_status", nil, &status)
+	if status.VideoCapturers != 0 || status.AudioCapturers != 0 {
+		t.Fatalf("expected 0 active capturers after stop, got %+v", status)
+	}
+}

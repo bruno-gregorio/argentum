@@ -35,6 +35,10 @@ type mcpInputSnapshot struct {
 	TouchStarts         int             `json:"touchStarts"`
 	TouchMoves          int             `json:"touchMoves"`
 	TouchEnds           int             `json:"touchEnds"`
+	PointerLocked       bool            `json:"pointerLocked"`
+	RelMoveX            float64         `json:"relMoveX"`
+	RelMoveY            float64         `json:"relMoveY"`
+	RelTrusted          bool            `json:"relTrusted"`
 }
 
 func readInputSnapshot(t *testing.T, ctx context.Context, c *mcp.Client, tabID string) mcpInputSnapshot {
@@ -260,4 +264,47 @@ func TestMCP_DualModeDragPercentCoordsAndTouch(t *testing.T) {
 		t.Fatalf("expected touch start/move/end events, got %+v", snap)
 	}
 	_ = json.Marshal
+}
+
+func TestMCP_PointerLockNativeRelativeDeltas(t *testing.T) {
+	srv := httptest.NewServer(detectserver.NewHandler())
+	defer srv.Close()
+
+	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
+		MCPPort:    0,
+		Caps:       "all",
+		WaitForMCP: true,
+		Headless:   true,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	c := newInitializedMCPClient(t, ctx, inst, "agent-ptr", "task-1")
+	var tab struct {
+		ID string `json:"tab_id"`
+	}
+	mustCallToolJSON(t, ctx, c, "tab_create", map[string]any{"url": srv.URL + "/sites/mcp/input"}, &tab)
+	mustCallToolJSON(t, ctx, c, "wait_for", map[string]any{"tab_id": tab.ID, "selector": "#lock-canvas"}, nil)
+
+	mustCallToolJSON(t, ctx, c, "mouse_click", map[string]any{"tab_id": tab.ID, "selector": "#lock-canvas"}, nil)
+	time.Sleep(150 * time.Millisecond)
+
+	mustCallToolJSON(t, ctx, c, "mouse_move_relative", map[string]any{
+		"tab_id":      tab.ID,
+		"dx":          120,
+		"dy":          -45,
+		"steps":       6,
+		"duration_ms": 60,
+	}, nil)
+
+	snap := readInputSnapshot(t, ctx, c, tab.ID)
+	if !snap.PointerLocked {
+		t.Fatalf("expected pointer lock engaged after clicking #lock-canvas, snap=%+v", snap)
+	}
+	if snap.RelMoveX == 0 || snap.RelMoveY == 0 {
+		t.Fatalf("expected non-zero movementX/movementY deltas under pointer lock, got relMoveX=%v relMoveY=%v", snap.RelMoveX, snap.RelMoveY)
+	}
+	if !snap.RelTrusted {
+		t.Fatalf("expected native ControlBridge mouse_move_relative events to have isTrusted=true")
+	}
 }
