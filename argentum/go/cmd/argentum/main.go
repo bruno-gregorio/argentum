@@ -178,13 +178,14 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 		baseURL := fmt.Sprintf("http://127.0.0.1:%d", boundPort)
 		mcpURL := baseURL + "/mcp"
 		mcpSrv = mcp.NewServer(mcp.ServerConfig{
-			Browser:         browser,
-			Control:         ctrlClient,
-			Port:            boundPort,
-			BaseURL:         baseURL,
-			Capabilities:    opts.MCPCaps,
-			AllowUploadDirs: opts.MCPAllowUploadDir,
-			DownloadDir:     opts.MCPDownloadDir,
+			Browser:           browser,
+			Control:           ctrlClient,
+			Port:              boundPort,
+			BaseURL:           baseURL,
+			Capabilities:      opts.MCPCaps,
+			AllowUploadDirs:   opts.MCPAllowUploadDir,
+			DownloadDir:       opts.MCPDownloadDir,
+			IsolatedByDefault: opts.MCPIsolated,
 			Quotas: session.Quotas{
 				MaxSessions:     opts.MCPMaxSessions,
 				MaxTabsPerAgent: opts.MCPMaxTabsAgent,

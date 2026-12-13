@@ -111,10 +111,34 @@ func (s *Server) resolveTab(ctx context.Context, ms *mcpSession, args map[string
 	return s.sessions.CreateTab(ctx, ms.AgentID, ms.SessionKey, "about:blank")
 }
 
+func fitScaleFactor(vpW, vpH float64, maxW, maxH int) float64 {
+	scale := 1.0
+	if maxW > 0 && vpW > float64(maxW) {
+		if sc := float64(maxW) / vpW; sc < scale {
+			scale = sc
+		}
+	}
+	if maxH > 0 && vpH > float64(maxH) {
+		if sc := float64(maxH) / vpH; sc < scale {
+			scale = sc
+		}
+	}
+	return scale
+}
+
 func (s *Server) tabViewport(ctx context.Context, tab *session.Tab) (float64, float64) {
 	if s.browser == nil {
 		return 1280, 720
 	}
+	rt := s.runtimeFor(tab.ID)
+	rt.mu.Lock()
+	if rt.vpW > 0 && rt.vpH > 0 && time.Since(rt.vpAt) < 250*time.Millisecond {
+		w, h := rt.vpW, rt.vpH
+		rt.mu.Unlock()
+		return w, h
+	}
+	rt.mu.Unlock()
+
 	raw, err := s.evalIsolated(ctx, tab, `JSON.stringify({w: window.innerWidth, h: window.innerHeight})`)
 	if err != nil {
 		return 1280, 720
@@ -126,6 +150,11 @@ func (s *Server) tabViewport(ctx context.Context, tab *session.Tab) (float64, fl
 			H float64 `json:"h"`
 		}
 		if json.Unmarshal([]byte(str), &vp) == nil && vp.W > 0 && vp.H > 0 {
+			rt.mu.Lock()
+			rt.vpW = vp.W
+			rt.vpH = vp.H
+			rt.vpAt = time.Now()
+			rt.mu.Unlock()
 			return vp.W, vp.H
 		}
 	}
@@ -340,7 +369,7 @@ func (s *Server) registerTools() {
 }
 
 func (s *Server) registerSessionAndTabTools() {
-	s.addTool("", "session_create", "Create or attach an isolated BrowserContext + Chromium Tab Group for an agent/task.", map[string]any{
+	s.addTool("", "session_create", "Create or attach an AgentContext + Chromium Tab Group for an agent/task.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"agent_id":        map[string]any{"type": "string"},
@@ -348,6 +377,7 @@ func (s *Server) registerSessionAndTabTools() {
 			"stealth_profile": map[string]any{"type": "string"},
 			"proxy":           map[string]any{"type": "string"},
 			"state_json":      map[string]any{"type": "string"},
+			"isolated":        map[string]any{"type": "boolean"},
 		},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		agentID := argStr(args, "agent_id")
@@ -362,7 +392,11 @@ func (s *Server) registerSessionAndTabTools() {
 		} else {
 			ms.SessionKey = sessKey
 		}
-		ac, ts, err := s.sessions.EnsureSession(ctx, agentID, sessKey, argStr(args, "proxy"), argStr(args, "stealth_profile"))
+		var isoPtr *bool
+		if iso, ok := argBool(args, "isolated"); ok {
+			isoPtr = &iso
+		}
+		ac, ts, err := s.sessions.EnsureSessionWithIsolation(ctx, agentID, sessKey, argStr(args, "proxy"), argStr(args, "stealth_profile"), isoPtr)
 		if err != nil {
 			return ToolCallResult{}, err
 		}
@@ -464,15 +498,19 @@ func (s *Server) registerSessionAndTabTools() {
 		return jsonResult(map[string]any{"tabs": tabs}), nil
 	})
 
-	s.addTool("", "tab_create", "Create a new tab inside the agent's isolated BrowserContext and session group.", map[string]any{
+	s.addTool("", "tab_create", "Create a new tab inside the agent's window/BrowserContext and session Tab Group.", map[string]any{
 		"type":       "object",
-		"properties": map[string]any{"url": map[string]any{"type": "string"}, "session_key": map[string]any{"type": "string"}},
+		"properties": map[string]any{"url": map[string]any{"type": "string"}, "session_key": map[string]any{"type": "string"}, "isolated": map[string]any{"type": "boolean"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		skey := argStr(args, "session_key")
 		if skey == "" {
 			skey = ms.SessionKey
 		}
-		tab, err := s.sessions.CreateTab(ctx, ms.AgentID, skey, argStr(args, "url"))
+		var isoPtr *bool
+		if iso, ok := argBool(args, "isolated"); ok {
+			isoPtr = &iso
+		}
+		tab, err := s.sessions.CreateTabWithIsolation(ctx, ms.AgentID, skey, argStr(args, "url"), isoPtr)
 		if err != nil {
 			return ToolCallResult{}, err
 		}
@@ -904,12 +942,13 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		return jsonResult(map[string]any{"value": decoded}), nil
 	})
 
-	s.addTool("", "screenshot", "Capture a screenshot in webp (default), png, or jpeg with optional clip (px/percent), element_ref, or scaling.", map[string]any{
+	s.addTool("", "screenshot", "Capture a screenshot in webp (default), png, or jpeg with optional resolution preset (360p/480p/720p/1080p/native), clip (px/percent), element_ref, or max_width/max_height.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id":             map[string]any{"type": "string"},
 			"format":             map[string]any{"type": "string"},
 			"quality":            map[string]any{"type": "integer"},
+			"resolution":         map[string]any{"type": "string"},
 			"full_page":          map[string]any{"type": "boolean"},
 			"element_ref":        map[string]any{"type": "string"},
 			"selector":           map[string]any{"type": "string"},
@@ -942,8 +981,16 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		optSpeed, _ := argBool(args, "optimize_for_speed")
 		maxW, _ := argInt(args, "max_width")
 		maxH, _ := argInt(args, "max_height")
+		resolution := argStr(args, "resolution")
 
 		vpW, vpH := s.tabViewport(ctx, tab)
+		if resolution != "" || maxW > 0 || maxH > 0 {
+			rw, rh, rerr := media.ResolutionDims(resolution, maxW, maxH, int(vpW), int(vpH))
+			if rerr != nil {
+				return ToolCallResult{}, rerr
+			}
+			maxW, maxH = rw, rh
+		}
 		cdpParams := map[string]any{
 			"format":           format,
 			"optimizeForSpeed": optSpeed,
@@ -980,20 +1027,9 @@ func (s *Server) registerNavigationAndInspectionTools() {
 				ch = (ch / 100.0) * vpH
 			}
 			cdpParams["clip"] = map[string]any{"x": cx, "y": cy, "width": cw, "height": ch, "scale": scale}
-		} else if (maxW > 0 || maxH > 0) && format == "webp" {
-			// Apply scale directly in Page.captureScreenshot clip so WebP also respects max_width/max_height.
-			scale := 1.0
-			if maxW > 0 && vpW > float64(maxW) {
-				if sc := float64(maxW) / vpW; sc < scale {
-					scale = sc
-				}
-			}
-			if maxH > 0 && vpH > float64(maxH) {
-				if sc := float64(maxH) / vpH; sc < scale {
-					scale = sc
-				}
-			}
-			if scale < 1.0 {
+		} else if maxW > 0 || maxH > 0 {
+			// Apply scale directly in Page.captureScreenshot clip across all formats (webp/png/jpeg).
+			if scale := fitScaleFactor(vpW, vpH, maxW, maxH); scale < 1.0 {
 				cdpParams["clip"] = map[string]any{"x": 0, "y": 0, "width": vpW, "height": vpH, "scale": scale}
 			}
 		}
@@ -1349,7 +1385,7 @@ func (s *Server) registerInputTools() {
 	})
 
 	// input-advanced group
-	s.addTool("input-advanced", "input_sequence", "Execute a millisecond-timed sequence of keyboard and mouse steps in a single call.", map[string]any{
+	s.addTool("input-advanced", "input_sequence", "Execute a millisecond-timed sequence of keyboard, mouse, wheel, and drag_and_drop steps in a single call.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "steps": map[string]any{"type": "array"}},
 		"required":   []string{"steps"},
@@ -1365,6 +1401,15 @@ func (s *Server) registerInputTools() {
 		var steps []input.SequenceStep
 		if err := json.Unmarshal(rawSteps, &steps); err != nil {
 			return ToolCallResult{}, err
+		}
+		for i := range steps {
+			if len(steps[i].Files) > 0 {
+				validated, err := events.ValidateUploadPaths(s.cfg.AllowUploadDirs, steps[i].Files)
+				if err != nil {
+					return ToolCallResult{}, err
+				}
+				steps[i].Files = validated
+			}
 		}
 		vpW, vpH := s.tabViewport(ctx, tab)
 		err = s.sessions.WithTabLock(tab.ID, ms.AgentID, ms.IsAdmin, func(t *session.Tab) error {
@@ -1877,6 +1922,12 @@ func (s *Server) registerMediaTools() {
 				return ToolCallResult{}, err
 			}
 		}
+		rt := s.runtimeFor(tab.ID)
+		rt.mu.Lock()
+		rt.vpW = float64(w)
+		rt.vpH = float64(h)
+		rt.vpAt = time.Now()
+		rt.mu.Unlock()
 		return jsonResult(map[string]any{"tab_id": tab.ID, "width": w, "height": h}), nil
 	})
 
@@ -2057,7 +2108,7 @@ func (s *Server) registerMediaTools() {
 
 	s.addTool("media", "stream_video_burst", "Capture N consecutive frames over interval_ms inline as MCP ImageContent blocks.", map[string]any{
 		"type":       "object",
-		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "count": map[string]any{"type": "integer"}, "interval_ms": map[string]any{"type": "integer"}, "format": map[string]any{"type": "string"}, "max_width": map[string]any{"type": "integer"}, "max_height": map[string]any{"type": "integer"}},
+		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "count": map[string]any{"type": "integer"}, "interval_ms": map[string]any{"type": "integer"}, "format": map[string]any{"type": "string"}, "resolution": map[string]any{"type": "string"}, "max_width": map[string]any{"type": "integer"}, "max_height": map[string]any{"type": "integer"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tab, err := s.resolveTab(ctx, ms, args)
 		if err != nil {
@@ -2077,17 +2128,31 @@ func (s *Server) registerMediaTools() {
 		}
 		maxW, _ := argInt(args, "max_width")
 		maxH, _ := argInt(args, "max_height")
+		resolution := argStr(args, "resolution")
 		vpW, vpH := s.tabViewport(ctx, tab)
+		if resolution != "" || maxW > 0 || maxH > 0 {
+			rw, rh, rerr := media.ResolutionDims(resolution, maxW, maxH, int(vpW), int(vpH))
+			if rerr != nil {
+				return ToolCallResult{}, rerr
+			}
+			maxW, maxH = rw, rh
+		}
 
 		blocks := make([]ContentBlock, 0, count+1)
 		var outW, outH int
 		for i := 0; i < count; i++ {
 			if s.browser != nil {
-				raw, err := s.browser.Send(ctx, tab.SessionID, "Page.captureScreenshot", map[string]any{
+				shotParams := map[string]any{
 					"format":           format,
 					"quality":          75,
 					"optimizeForSpeed": true,
-				})
+				}
+				if maxW > 0 || maxH > 0 {
+					if scale := fitScaleFactor(vpW, vpH, maxW, maxH); scale < 1.0 {
+						shotParams["clip"] = map[string]any{"x": 0, "y": 0, "width": vpW, "height": vpH, "scale": scale}
+					}
+				}
+				raw, err := s.browser.Send(ctx, tab.SessionID, "Page.captureScreenshot", shotParams)
 				if err != nil {
 					return ToolCallResult{}, err
 				}

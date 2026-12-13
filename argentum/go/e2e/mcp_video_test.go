@@ -234,3 +234,55 @@ func TestMCP_NativeWebMVP9AndAV1VideoStream(t *testing.T) {
 		t.Fatalf("expected 0 active capturers after stop, got %+v", status)
 	}
 }
+
+func TestMCP_ScreenshotResizePresets(t *testing.T) {
+	srv := httptest.NewServer(detectserver.NewHandler())
+	defer srv.Close()
+
+	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
+		MCPPort:    0,
+		Caps:       "all",
+		WaitForMCP: true,
+		Headless:   true,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	c := newInitializedMCPClient(t, ctx, inst, "agent-shot-res", "task-1")
+	var tab struct {
+		ID string `json:"tab_id"`
+	}
+	mustCallToolJSON(t, ctx, c, "tab_create", map[string]any{"url": srv.URL + "/sites/mcp/media"}, &tab)
+	mustCallToolJSON(t, ctx, c, "wait_for", map[string]any{"tab_id": tab.ID, "selector": "#anim"}, nil)
+	mustCallToolJSON(t, ctx, c, "viewport_resize", map[string]any{"tab_id": tab.ID, "width": 1280, "height": 720}, nil)
+
+	for _, tc := range []struct {
+		format string
+		preset string
+		maxW   int
+		maxH   int
+	}{
+		{"webp", "480p", 854, 480},
+		{"png", "360p", 640, 360},
+	} {
+		var meta struct {
+			OutputResolution struct {
+				Width  int `json:"width"`
+				Height int `json:"height"`
+			} `json:"output_resolution"`
+			ScaleX float64 `json:"scale_x"`
+			ScaleY float64 `json:"scale_y"`
+		}
+		mustCallToolJSON(t, ctx, c, "screenshot", map[string]any{
+			"tab_id":     tab.ID,
+			"format":     tc.format,
+			"resolution": tc.preset,
+		}, &meta)
+		if meta.OutputResolution.Width <= 0 || meta.OutputResolution.Width > tc.maxW || meta.OutputResolution.Height > tc.maxH {
+			t.Fatalf("screenshot(%s, %s) out of bounds: %+v", tc.format, tc.preset, meta)
+		}
+		if meta.ScaleX <= 0 || meta.ScaleX >= 1.0 || meta.ScaleY <= 0 || meta.ScaleY >= 1.0 {
+			t.Fatalf("screenshot(%s, %s) expected scale < 1.0, got sx=%v sy=%v", tc.format, tc.preset, meta.ScaleX, meta.ScaleY)
+		}
+	}
+}

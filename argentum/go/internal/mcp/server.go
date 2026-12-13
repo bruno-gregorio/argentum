@@ -35,8 +35,9 @@ type ServerConfig struct {
 	AllowUploadDirs  []string
 	DownloadDir      string
 	Quotas           session.Quotas
-	DefaultAgentID   string
-	DefaultStealthOn bool
+	DefaultAgentID    string
+	DefaultStealthOn  bool
+	IsolatedByDefault bool
 }
 
 // CapSet represents enabled optional MCP capability groups.
@@ -126,6 +127,9 @@ type tabRuntimeState struct {
 	networkOn   bool
 	consoleOn   bool
 	fetchOn     bool
+	vpW         float64
+	vpH         float64
+	vpAt        time.Time
 }
 
 func newTabRuntimeState() *tabRuntimeState {
@@ -193,6 +197,7 @@ func NewServer(cfg ServerConfig) *Server {
 		auths:       make(map[string]*pendingAuth),
 	}
 	s.sessions = session.NewManager(cfg.Browser, cfg.Control, cfg.Quotas)
+	s.sessions.SetDefaultSharedWindow(!cfg.IsolatedByDefault)
 	s.input = input.NewEngine(&serverInputDispatcher{s: s})
 	s.media = media.NewManager(&serverMediaBackend{s: s})
 

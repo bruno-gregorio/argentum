@@ -70,3 +70,59 @@ func TestManagerIsolationLocksTransferAndQuotas(t *testing.T) {
 		t.Fatalf("expected 2 closed tabs for agent-b, got %v (%v)", closed, err)
 	}
 }
+
+func TestManagerSharedWindowDefaultAndOverrides(t *testing.T) {
+	ctx := context.Background()
+	m := NewManager(nil, nil, DefaultQuotas())
+
+	// First agent defaults to shared main window (empty BrowserContextID).
+	ac1, _, err := m.EnsureSession(ctx, "agent-1", "task-1", "", "")
+	if err != nil {
+		t.Fatalf("EnsureSession agent-1: %v", err)
+	}
+	if ac1.Isolated || ac1.BrowserContextID != "" {
+		t.Fatalf("expected agent-1 to default to shared window, got %+v", ac1)
+	}
+
+	// Second distinct agent auto-isolates for multi-agent cookie/storage isolation.
+	ac2, _, err := m.EnsureSession(ctx, "agent-2", "task-1", "", "")
+	if err != nil {
+		t.Fatalf("EnsureSession agent-2: %v", err)
+	}
+	if !ac2.Isolated || ac2.BrowserContextID == "" {
+		t.Fatalf("expected agent-2 to auto-isolate, got %+v", ac2)
+	}
+
+	// Explicit isolated=false forces shared window even for another agent.
+	f := false
+	ac3, _, err := m.EnsureSessionWithIsolation(ctx, "agent-3", "task-1", "", "", &f)
+	if err != nil {
+		t.Fatalf("EnsureSession agent-3 shared override: %v", err)
+	}
+	if ac3.Isolated || ac3.BrowserContextID != "" {
+		t.Fatalf("expected explicit isolated=false to share window, got %+v", ac3)
+	}
+
+	// Closing shared owner releases slot so a subsequent default agent can reuse shared window.
+	if _, err := m.CloseSession(ctx, "agent-1", ""); err != nil {
+		t.Fatalf("CloseSession agent-1: %v", err)
+	}
+	ac4, _, err := m.EnsureSession(ctx, "agent-4", "task-1", "", "")
+	if err != nil {
+		t.Fatalf("EnsureSession agent-4: %v", err)
+	}
+	if ac4.Isolated || ac4.BrowserContextID != "" {
+		t.Fatalf("expected agent-4 to claim released shared window, got %+v", ac4)
+	}
+
+	// Explicit IsolatedByDefault (e.g. --mcp-isolated) isolates even the first agent.
+	mIso := NewManager(nil, nil, DefaultQuotas())
+	mIso.SetDefaultSharedWindow(false)
+	acIso, _, err := mIso.EnsureSession(ctx, "agent-iso", "task-1", "", "")
+	if err != nil {
+		t.Fatalf("EnsureSession isolated default: %v", err)
+	}
+	if !acIso.Isolated || acIso.BrowserContextID == "" {
+		t.Fatalf("expected isolated=true when defaultSharedWindow=false, got %+v", acIso)
+	}
+}

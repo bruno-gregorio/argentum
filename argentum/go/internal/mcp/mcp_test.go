@@ -120,3 +120,31 @@ func TestServerHTTPAndStdioProxyAndCapGating(t *testing.T) {
 	_ = pwIn.Close()
 	_ = prOut.Close()
 }
+
+func TestScreenshotResolutionValidationAndFitScale(t *testing.T) {
+	srv := NewServer(ServerConfig{Capabilities: []string{"core"}})
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := NewHTTPClient(ts.URL+"/mcp", "agent-shot", "task-1")
+	if err := c.Initialize(ctx); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+
+	if _, err := c.CallTool(ctx, "tab_create", map[string]any{"url": "about:blank"}); err != nil {
+		t.Fatalf("tab_create: %v", err)
+	}
+	if _, err := c.CallTool(ctx, "screenshot", map[string]any{"resolution": "bogus-res"}); err == nil {
+		t.Fatal("expected unsupported resolution preset to fail")
+	}
+	if got := fitScaleFactor(1920, 1080, 1280, 720); got < 0.66 || got > 0.67 {
+		t.Fatalf("fitScaleFactor(1920x1080 -> 1280x720) = %v", got)
+	}
+	if got := fitScaleFactor(800, 600, 1280, 720); got != 1.0 {
+		t.Fatalf("fitScaleFactor(smaller than bounds) = %v, want 1.0", got)
+	}
+}

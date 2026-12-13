@@ -783,15 +783,23 @@ func (e *Engine) TouchPinch(ctx context.Context, tab TabRef, cx, cy, startDist, 
 // SequenceStep defines one action in a millisecond-timed ExecuteSequence timeline.
 type SequenceStep struct {
 	AtMs       *int     `json:"at_ms,omitempty"`
-	Type       string   `json:"type"` // key_down, key_up, key_press, mouse_move, mouse_down, mouse_up, mouse_click, mouse_move_relative, wait
+	Type       string   `json:"type"` // key_down, key_up, key_press, mouse_move, mouse_down, mouse_up, mouse_click, mouse_wheel, drag_and_drop, mouse_move_relative, wait
 	Key        string   `json:"key,omitempty"`
 	Modifiers  []string `json:"modifiers,omitempty"`
 	HoldMs     int      `json:"hold_ms,omitempty"`
 	RepeatMs   int      `json:"repeat_ms,omitempty"`
 	X          float64  `json:"x,omitempty"`
 	Y          float64  `json:"y,omitempty"`
+	StartX     float64  `json:"start_x,omitempty"`
+	StartY     float64  `json:"start_y,omitempty"`
+	EndX       float64  `json:"end_x,omitempty"`
+	EndY       float64  `json:"end_y,omitempty"`
 	DX         float64  `json:"dx,omitempty"`
 	DY         float64  `json:"dy,omitempty"`
+	DeltaX     float64  `json:"delta_x,omitempty"`
+	DeltaY     float64  `json:"delta_y,omitempty"`
+	Mode       string   `json:"mode,omitempty"`
+	Files      []string `json:"files,omitempty"`
 	HasXY      bool     `json:"has_xy,omitempty"`
 	CoordUnit  string   `json:"coord_unit,omitempty"`
 	Button     string   `json:"button,omitempty"`
@@ -871,6 +879,34 @@ func (e *Engine) ExecuteSequence(ctx context.Context, tab TabRef, steps []Sequen
 			} else {
 				err = e.MouseClick(ctx, tab, x, y, step.Button, step.ClickCount, step.HoldMs)
 			}
+		case "mouse_wheel", "wheel":
+			x, y, rerr := ResolveCoords(step.X, step.Y, step.CoordUnit, viewportW, viewportH)
+			if rerr != nil {
+				err = rerr
+			} else {
+				err = e.MouseWheel(ctx, tab, x, y, step.DeltaX, step.DeltaY, step.Steps)
+			}
+		case "drag_and_drop", "drag":
+			sx, sy, rerr := ResolveCoords(step.StartX, step.StartY, step.CoordUnit, viewportW, viewportH)
+			if rerr != nil {
+				err = rerr
+				break
+			}
+			ex, ey, rerr := ResolveCoords(step.EndX, step.EndY, step.CoordUnit, viewportW, viewportH)
+			if rerr != nil {
+				err = rerr
+				break
+			}
+			_, err = e.DragAndDrop(ctx, tab, DragOptions{
+				Mode:       step.Mode,
+				StartX:     sx,
+				StartY:     sy,
+				EndX:       ex,
+				EndY:       ey,
+				Steps:      step.Steps,
+				DurationMs: step.DurationMs,
+				Files:      step.Files,
+			})
 		case "mouse_move_relative":
 			err = e.MouseMoveRelative(ctx, tab, step.DX, step.DY, step.Steps, step.DurationMs)
 		default:

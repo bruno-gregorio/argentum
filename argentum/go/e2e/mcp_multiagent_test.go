@@ -46,11 +46,18 @@ func TestMCP_ThreeConcurrentAgentsStrictIsolationAndHandoff(t *testing.T) {
 
 	isoURL := srv.URL + "/sites/mcp/isolation"
 	var tA, tB, tC struct {
-		ID string `json:"tab_id"`
+		ID               string `json:"tab_id"`
+		BrowserContextID string `json:"browser_context_id"`
 	}
 	mustCallToolJSON(t, ctx, cA, "tab_create", map[string]any{"url": isoURL}, &tA)
 	mustCallToolJSON(t, ctx, cB, "tab_create", map[string]any{"url": isoURL}, &tB)
 	mustCallToolJSON(t, ctx, cC, "tab_create", map[string]any{"url": isoURL}, &tC)
+	if tA.BrowserContextID != "" {
+		t.Fatalf("expected first agent (agent-alpha) to share main window, got browser_context_id=%q", tA.BrowserContextID)
+	}
+	if tB.BrowserContextID == "" || tC.BrowserContextID == "" || tB.BrowserContextID == tC.BrowserContextID {
+		t.Fatalf("expected subsequent distinct agents to receive distinct isolated contexts, got tB=%q tC=%q", tB.BrowserContextID, tC.BrowserContextID)
+	}
 
 	for _, pair := range []struct {
 		c   *mcp.Client

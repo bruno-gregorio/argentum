@@ -37,10 +37,12 @@ func DefaultQuotas() Quotas {
 	}
 }
 
-// AgentContext isolates cookies/storage via a CDP BrowserContext per agent_id.
+// AgentContext isolates cookies/storage via a CDP BrowserContext per agent_id,
+// or shares the browser's default context/window when Isolated is false.
 type AgentContext struct {
 	AgentID          string    `json:"agent_id"`
 	BrowserContextID string    `json:"browser_context_id,omitempty"`
+	Isolated         bool      `json:"isolated"`
 	Proxy            string    `json:"proxy,omitempty"`
 	StealthProfile   string    `json:"stealth_profile,omitempty"`
 	CreatedAt        time.Time `json:"created_at"`
@@ -89,15 +91,17 @@ type Manager struct {
 	ctrl    *control.Client
 	quotas  Quotas
 
-	mu               sync.RWMutex
-	nextID           atomic.Int64
-	downloadBehavior string
-	downloadDir      string
-	agents           map[string]*AgentContext // agentID -> AgentContext
-	sessions         map[string]*TaskSession  // agentID+"\x00"+sessionKey -> TaskSession
-	tabs             map[string]*Tab          // tabID -> Tab
-	byTarget         map[string]string        // targetID -> tabID
-	byCDP            map[string]string        // cdpSessionID -> tabID
+	mu                  sync.RWMutex
+	nextID              atomic.Int64
+	defaultSharedWindow bool
+	sharedContextOwner  string
+	downloadBehavior    string
+	downloadDir         string
+	agents              map[string]*AgentContext // agentID -> AgentContext
+	sessions            map[string]*TaskSession  // agentID+"\x00"+sessionKey -> TaskSession
+	tabs                map[string]*Tab          // tabID -> Tab
+	byTarget            map[string]string        // targetID -> tabID
+	byCDP               map[string]string        // cdpSessionID -> tabID
 }
 
 // NewManager creates a multi-agent session manager bound to browser (which may be nil in pure-Go unit tests).
@@ -112,23 +116,38 @@ func NewManager(browser *cdp.Browser, ctrl *control.Client, quotas Quotas) *Mana
 		quotas.MaxTotalTabs = DefaultQuotas().MaxTotalTabs
 	}
 	return &Manager{
-		browser:  browser,
-		ctrl:     ctrl,
-		quotas:   quotas,
-		agents:   make(map[string]*AgentContext),
-		sessions: make(map[string]*TaskSession),
-		tabs:     make(map[string]*Tab),
-		byTarget: make(map[string]string),
-		byCDP:    make(map[string]string),
+		browser:             browser,
+		ctrl:                ctrl,
+		quotas:              quotas,
+		defaultSharedWindow: true,
+		agents:              make(map[string]*AgentContext),
+		sessions:            make(map[string]*TaskSession),
+		tabs:                make(map[string]*Tab),
+		byTarget:            make(map[string]string),
+		byCDP:               make(map[string]string),
 	}
+}
+
+// SetDefaultSharedWindow controls whether the primary agent reuses the main browser window
+// by default (true) or forces every agent into an isolated BrowserContext window (false).
+func (m *Manager) SetDefaultSharedWindow(shared bool) {
+	m.mu.Lock()
+	m.defaultSharedWindow = shared
+	m.mu.Unlock()
 }
 
 func sessionMapKey(agentID, sessionKey string) string {
 	return agentID + "\x00" + sessionKey
 }
 
-// EnsureSession creates or returns an isolated BrowserContext for agentID and a TaskSession for sessionKey.
+// EnsureSession creates or returns an AgentContext for agentID and a TaskSession for sessionKey.
 func (m *Manager) EnsureSession(ctx context.Context, agentID, sessionKey, proxy, stealthProfile string) (*AgentContext, *TaskSession, error) {
+	return m.EnsureSessionWithIsolation(ctx, agentID, sessionKey, proxy, stealthProfile, nil)
+}
+
+// EnsureSessionWithIsolation creates or returns an AgentContext (optionally overriding isolation)
+// and a TaskSession for sessionKey.
+func (m *Manager) EnsureSessionWithIsolation(ctx context.Context, agentID, sessionKey, proxy, stealthProfile string, isolated *bool) (*AgentContext, *TaskSession, error) {
 	if agentID == "" {
 		agentID = "default"
 	}
@@ -144,55 +163,78 @@ func (m *Manager) EnsureSession(ctx context.Context, agentID, sessionKey, proxy,
 		m.mu.Unlock()
 		return nil, nil, fmt.Errorf("%w: max sessions (%d) reached", ErrQuotaExceeded, m.quotas.MaxSessions)
 	}
+	wantIsolated := true
+	if !agentExists {
+		if isolated != nil {
+			wantIsolated = *isolated
+		} else if proxy != "" {
+			wantIsolated = true
+		} else if m.defaultSharedWindow && (m.sharedContextOwner == "" || m.sharedContextOwner == agentID) {
+			wantIsolated = false
+		}
+	}
 	m.mu.Unlock()
 
 	if !agentExists {
 		var bcID string
-		if m.browser != nil {
-			params := map[string]any{
-				"disposeOnDetach": true,
+		if wantIsolated {
+			if m.browser != nil {
+				params := map[string]any{
+					"disposeOnDetach": true,
+				}
+				if proxy != "" {
+					params["proxyServer"] = proxy
+				}
+				raw, err := m.browser.Send(ctx, "", "Target.createBrowserContext", params)
+				if err != nil {
+					return nil, nil, fmt.Errorf("Target.createBrowserContext: %w", err)
+				}
+				var res struct {
+					BrowserContextID string `json:"browserContextId"`
+				}
+				if err := json.Unmarshal(raw, &res); err != nil {
+					return nil, nil, err
+				}
+				bcID = res.BrowserContextID
+			} else {
+				bcID = fmt.Sprintf("bc-%d", m.nextID.Add(1))
 			}
-			if proxy != "" {
-				params["proxyServer"] = proxy
-			}
-			raw, err := m.browser.Send(ctx, "", "Target.createBrowserContext", params)
-			if err != nil {
-				return nil, nil, fmt.Errorf("Target.createBrowserContext: %w", err)
-			}
-			var res struct {
-				BrowserContextID string `json:"browserContextId"`
-			}
-			if err := json.Unmarshal(raw, &res); err != nil {
-				return nil, nil, err
-			}
-			bcID = res.BrowserContextID
-		} else {
-			bcID = fmt.Sprintf("bc-%d", m.nextID.Add(1))
 		}
 		ac = &AgentContext{
 			AgentID:          agentID,
 			BrowserContextID: bcID,
+			Isolated:         wantIsolated,
 			Proxy:            proxy,
 			StealthProfile:   stealthProfile,
 			CreatedAt:        time.Now().UTC(),
 		}
+		var redundantBC string
 		m.mu.Lock()
 		if existing, ok := m.agents[agentID]; ok {
 			ac = existing
+			redundantBC = bcID
 		} else {
 			m.agents[agentID] = ac
+			if !wantIsolated && m.sharedContextOwner == "" {
+				m.sharedContextOwner = agentID
+			}
 		}
 		dlBehavior, dlDir := m.downloadBehavior, m.downloadDir
 		m.mu.Unlock()
+		if redundantBC != "" && m.browser != nil {
+			_, _ = m.browser.Send(ctx, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": redundantBC})
+		}
 
-		if m.browser != nil && bcID != "" && (dlBehavior != "" || dlDir != "") {
+		if m.browser != nil && (dlBehavior != "" || dlDir != "") {
 			if dlBehavior == "" {
 				dlBehavior = "allowAndName"
 			}
 			params := map[string]any{
-				"behavior":         dlBehavior,
-				"browserContextId": bcID,
-				"eventsEnabled":    true,
+				"behavior":      dlBehavior,
+				"eventsEnabled": true,
+			}
+			if bcID != "" {
+				params["browserContextId"] = bcID
 			}
 			if dlDir != "" && dlBehavior != "deny" {
 				params["downloadPath"] = dlDir
@@ -219,15 +261,20 @@ func (m *Manager) EnsureSession(ctx context.Context, agentID, sessionKey, proxy,
 	return ac, ts, nil
 }
 
-// CreateTab creates a new isolated tab inside (agentID, sessionKey), navigating to initialURL if non-empty.
+// CreateTab creates a new tab inside (agentID, sessionKey), navigating to initialURL if non-empty.
 func (m *Manager) CreateTab(ctx context.Context, agentID, sessionKey, initialURL string) (*Tab, error) {
+	return m.CreateTabWithIsolation(ctx, agentID, sessionKey, initialURL, nil)
+}
+
+// CreateTabWithIsolation creates a tab inside (agentID, sessionKey) with optional isolation override.
+func (m *Manager) CreateTabWithIsolation(ctx context.Context, agentID, sessionKey, initialURL string, isolated *bool) (*Tab, error) {
 	if agentID == "" {
 		agentID = "default"
 	}
 	if sessionKey == "" {
 		sessionKey = "default"
 	}
-	ac, ts, err := m.EnsureSession(ctx, agentID, sessionKey, "", "")
+	ac, ts, err := m.EnsureSessionWithIsolation(ctx, agentID, sessionKey, "", "", isolated)
 	if err != nil {
 		return nil, err
 	}
@@ -255,10 +302,11 @@ func (m *Manager) CreateTab(ctx context.Context, agentID, sessionKey, initialURL
 		if urlToOpen == "" {
 			urlToOpen = "about:blank"
 		}
-		rawTarget, err := m.browser.Send(ctx, "", "Target.createTarget", map[string]any{
-			"url":              "about:blank",
-			"browserContextId": ac.BrowserContextID,
-		})
+		targetParams := map[string]any{"url": "about:blank"}
+		if ac.BrowserContextID != "" {
+			targetParams["browserContextId"] = ac.BrowserContextID
+		}
+		rawTarget, err := m.browser.Send(ctx, "", "Target.createTarget", targetParams)
 		if err != nil {
 			return nil, fmt.Errorf("Target.createTarget: %w", err)
 		}
@@ -509,6 +557,9 @@ func (m *Manager) CloseSession(ctx context.Context, agentID, sessionKey string) 
 			disposeContextID = ac.BrowserContextID
 			delete(m.agents, agentID)
 		}
+		if m.sharedContextOwner == agentID {
+			m.sharedContextOwner = ""
+		}
 		for k, ts := range m.sessions {
 			if ts.AgentID == agentID {
 				delete(m.sessions, k)
@@ -635,9 +686,11 @@ func (m *Manager) ExportState(ctx context.Context, agentID string) (ExportedStat
 		ExportedAt: time.Now().UTC(),
 	}
 	if m.browser != nil {
-		raw, err := m.browser.Send(ctx, "", "Storage.getCookies", map[string]any{
-			"browserContextId": ac.BrowserContextID,
-		})
+		cookieParams := map[string]any{}
+		if ac.BrowserContextID != "" {
+			cookieParams["browserContextId"] = ac.BrowserContextID
+		}
+		raw, err := m.browser.Send(ctx, "", "Storage.getCookies", cookieParams)
 		if err == nil {
 			var res struct {
 				Cookies json.RawMessage `json:"cookies"`
@@ -674,10 +727,11 @@ func (m *Manager) ImportState(ctx context.Context, agentID string, state Exporte
 	if len(state.Cookies) > 0 && string(state.Cookies) != "null" {
 		var cookies any
 		if err := json.Unmarshal(state.Cookies, &cookies); err == nil {
-			if _, err := m.browser.Send(ctx, "", "Storage.setCookies", map[string]any{
-				"browserContextId": ac.BrowserContextID,
-				"cookies":          cookies,
-			}); err != nil {
+			cookieParams := map[string]any{"cookies": cookies}
+			if ac.BrowserContextID != "" {
+				cookieParams["browserContextId"] = ac.BrowserContextID
+			}
+			if _, err := m.browser.Send(ctx, "", "Storage.setCookies", cookieParams); err != nil {
 				return fmt.Errorf("Storage.setCookies: %w", err)
 			}
 		}
