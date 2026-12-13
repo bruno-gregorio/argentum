@@ -729,6 +729,77 @@ func (m *Manager) StopAudioForTab(tabID string) {
 	}
 }
 
+// CaptureAudioClip attaches an on-demand audio loopback stream strictly for duration,
+// packages the captured audio as Ogg/Opus or RIFF/WAVE PCM16, and detaches cleanly.
+func (m *Manager) CaptureAudioClip(ctx context.Context, opts StartAudioOptions, duration time.Duration) ([]byte, string, float64, error) {
+	if duration <= 0 {
+		duration = 500 * time.Millisecond
+	}
+	format := strings.ToLower(strings.TrimSpace(opts.Format))
+	if format == "" {
+		format = "ogg"
+	}
+	if format != "ogg" && format != "wav" && format != "pcm16" {
+		return nil, "", 0, fmt.Errorf("unsupported audio clip format %q (expected ogg or wav)", opts.Format)
+	}
+	opts.Format = format
+
+	st, err := m.StartAudio(ctx, opts)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	defer m.StopAudio(st.ID)
+
+	ch, unsub := st.subscribe()
+	defer unsub()
+
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+
+	var chunks []AudioChunk
+	var maxRMS float64
+collectLoop:
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, "", 0, ctx.Err()
+		case <-timer.C:
+			break collectLoop
+		case c, ok := <-ch:
+			if !ok {
+				break collectLoop
+			}
+			chunks = append(chunks, c)
+			if c.RMS > maxRMS {
+				maxRMS = c.RMS
+			}
+		}
+	}
+
+	if format == "wav" || format == "pcm16" {
+		var pcm bytes.Buffer
+		for _, c := range chunks {
+			pcm.Write(c.Data)
+		}
+		return EncodeWAV16(pcm.Bytes(), st.SampleRate, st.Channels), "audio/wav", maxRMS, nil
+	}
+
+	var ogg bytes.Buffer
+	ow := NewOggOpusWriter(&ogg, 0)
+	if err := ow.WriteHeaders(uint32(st.SampleRate), uint8(st.Channels)); err != nil {
+		return nil, "", 0, err
+	}
+	for i, c := range chunks {
+		if len(c.Data) == 0 {
+			continue
+		}
+		if err := ow.WritePacket(c.Data, 960, i == len(chunks)-1); err != nil {
+			return nil, "", 0, err
+		}
+	}
+	return ogg.Bytes(), "audio/ogg", maxRMS, nil
+}
+
 // StopAllForAgent tears down all active video/audio streams owned by agentID.
 func (m *Manager) StopAllForAgent(agentID string) {
 	m.mu.RLock()

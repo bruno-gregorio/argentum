@@ -2173,9 +2173,14 @@ func (s *Server) registerMediaTools() {
 	})
 
 	s.addTool("media", "audio_capture_clip", "Attach audio loopback strictly for duration_ms and return an inline MCP AudioContent clip.", map[string]any{
-		"type":       "object",
-		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "duration_ms": map[string]any{"type": "integer"}, "format": map[string]any{"type": "string"}},
-		"required":   []string{"duration_ms"},
+		"type": "object",
+		"properties": map[string]any{
+			"tab_id":            map[string]any{"type": "string"},
+			"duration_ms":       map[string]any{"type": "integer"},
+			"format":            map[string]any{"type": "string"},
+			"mute_local_output": map[string]any{"type": "boolean"},
+		},
+		"required": []string{"duration_ms"},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tab, err := s.resolveTab(ctx, ms, args)
 		if err != nil {
@@ -2189,27 +2194,32 @@ func (s *Server) registerMediaTools() {
 		if format == "" {
 			format = "ogg"
 		}
-		st, err := s.media.StartAudio(ctx, media.StartAudioOptions{
-			TabID:    tab.ID,
-			TargetID: tab.TargetID,
-			AgentID:  ms.AgentID,
-			Format:   format,
-		})
+		muteLocal, _ := argBool(args, "mute_local_output")
+		data, mimeType, rms, err := s.media.CaptureAudioClip(ctx, media.StartAudioOptions{
+			TabID:           tab.ID,
+			TargetID:        tab.TargetID,
+			AgentID:         ms.AgentID,
+			Format:          format,
+			MuteLocalOutput: muteLocal,
+		}, time.Duration(durMs)*time.Millisecond)
 		if err != nil {
 			return ToolCallResult{}, err
 		}
-		defer s.media.StopAudio(st.ID)
-
-		select {
-		case <-ctx.Done():
-			return ToolCallResult{}, ctx.Err()
-		case <-time.After(time.Duration(durMs) * time.Millisecond):
+		meta := map[string]any{
+			"tab_id":      tab.ID,
+			"duration_ms": durMs,
+			"format":      format,
+			"mime_type":   mimeType,
+			"bytes":       len(data),
+			"peak_rms":    rms,
 		}
+		mb, _ := json.Marshal(meta)
 		return ToolCallResult{
 			Content: []ContentBlock{
-				{Type: "text", Text: fmt.Sprintf(`{"tab_id":%q,"duration_ms":%d,"format":%q}`, tab.ID, durMs, format)},
-				{Type: "audio", Data: "", MimeType: "audio/" + format},
+				{Type: "text", Text: string(mb)},
+				{Type: "audio", Data: base64.StdEncoding.EncodeToString(data), MimeType: mimeType},
 			},
+			StructuredContent: meta,
 		}, nil
 	})
 }
@@ -2402,3 +2412,4 @@ func (s *Server) registerOptionalCapTools() {
 		}), nil
 	})
 }
+

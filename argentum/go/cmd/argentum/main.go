@@ -107,6 +107,9 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 		fromChromeR, fromChromeW *os.File
 		usePipe                  bool
 	)
+	controlSocket := filepath.Join(discoveryDir, "argentum-control.sock")
+	env := setEnv(append([]string(nil), spec.Env...), "ARGENTUM_CONTROL_SOCKET", controlSocket)
+
 	if !hasDebugPort && !hasDebugPipe {
 		var err error
 		toChromeR, toChromeW, err = os.Pipe()
@@ -117,13 +120,10 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 				_ = toChromeW.Close()
 			} else {
 				usePipe = true
-				chromeArgs = append([]string{"--remote-debugging-pipe"}, chromeArgs...)
+				env = setEnv(env, "ARGENTUM_CDP_PIPE", "1")
 			}
 		}
 	}
-
-	controlSocket := filepath.Join(discoveryDir, "argentum-control.sock")
-	env := setEnv(append([]string(nil), spec.Env...), "ARGENTUM_CONTROL_SOCKET", controlSocket)
 
 	cmd := exec.Command(spec.ChromeBin, chromeArgs...)
 	cmd.Env = env
@@ -159,9 +159,11 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 	}
 
 	var ctrlClient *control.Client
-	if c, err := control.Dial(context.Background(), controlSocket); err == nil {
+	ctrlCtx, ctrlCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	if c, err := control.WaitUntilReady(ctrlCtx, controlSocket, 25*time.Millisecond); err == nil {
 		ctrlClient = c
 	}
+	ctrlCancel()
 
 	// Bind MCP port (default 10787, auto-scanning up to MCPMaxPorts=9).
 	// If all candidate ports are occupied, log clearly and keep supervising the browser without crashing it.
