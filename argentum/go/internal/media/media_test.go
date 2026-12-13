@@ -9,10 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 type mockMediaBackend struct {
-	hasCB bool
+	hasCB         bool
+	mgr           *Manager
+	audioStopped  chan string
 }
 
 func (m *mockMediaBackend) SendCDP(context.Context, string, string, any) (json.RawMessage, error) {
@@ -27,10 +30,32 @@ func (m *mockMediaBackend) StartNativeVideo(context.Context, map[string]any) (js
 }
 func (m *mockMediaBackend) ConfigureNativeVideo(context.Context, map[string]any) error { return nil }
 func (m *mockMediaBackend) StopNativeVideo(context.Context, string) error              { return nil }
-func (m *mockMediaBackend) StartNativeAudio(context.Context, map[string]any) (json.RawMessage, error) {
+func (m *mockMediaBackend) StartNativeAudio(_ context.Context, params map[string]any) (json.RawMessage, error) {
+	if m.mgr != nil {
+		sid, _ := params["streamId"].(string)
+		fmtName, _ := params["format"].(string)
+		go func() {
+			time.Sleep(10 * time.Millisecond)
+			if fmtName == "wav" {
+				pcm := make([]byte, 480*2*2) // 10ms stereo PCM16
+				pcm[0], pcm[1] = 0x10, 0x20
+				m.mgr.PublishNativeAudioChunk(sid, pcm, 48000, 2, 0.25)
+			} else {
+				m.mgr.PublishNativeAudioChunk(sid, []byte{0xf8, 0xff, 0xfe}, 48000, 2, 0.2)
+			}
+		}()
+	}
 	return json.RawMessage(`{}`), nil
 }
-func (m *mockMediaBackend) StopNativeAudio(context.Context, string) error { return nil }
+func (m *mockMediaBackend) StopNativeAudio(_ context.Context, id string) error {
+	if m.audioStopped != nil {
+		select {
+		case m.audioStopped <- id:
+		default:
+		}
+	}
+	return nil
+}
 func (m *mockMediaBackend) NativeCapturerCounts(context.Context) (int, int, error) {
 	return 0, 0, nil
 }
@@ -117,5 +142,45 @@ func TestMediaManagerStrictlyOnDemandAndRoutes(t *testing.T) {
 	v, a = mgr.Counts(context.Background())
 	if v != 0 || a != 0 {
 		t.Fatalf("expected 0 active capturers after stop, got v=%d a=%d", v, a)
+	}
+}
+
+func TestCaptureAudioClipAndTeardown(t *testing.T) {
+	be := &mockMediaBackend{hasCB: true, audioStopped: make(chan string, 4)}
+	mgr := NewManager(be)
+	be.mgr = mgr
+
+	wavBytes, mimeType, rms, err := mgr.CaptureAudioClip(context.Background(), StartAudioOptions{
+		TabID:           "tab-aud",
+		TargetID:        "tgt-aud",
+		AgentID:         "agent-1",
+		Format:          "wav",
+		MuteLocalOutput: true,
+	}, 60*time.Millisecond)
+	if err != nil {
+		t.Fatalf("CaptureAudioClip wav: %v", err)
+	}
+	if mimeType != "audio/wav" || !bytes.HasPrefix(wavBytes, []byte("RIFF")) || len(wavBytes) <= 44 || rms <= 0 {
+		t.Fatalf("unexpected wav clip: mime=%s len=%d rms=%v", mimeType, len(wavBytes), rms)
+	}
+
+	oggBytes, oggMime, _, err := mgr.CaptureAudioClip(context.Background(), StartAudioOptions{
+		TabID:    "tab-aud",
+		TargetID: "tgt-aud",
+		AgentID:  "agent-1",
+		Format:   "ogg",
+	}, 60*time.Millisecond)
+	if err != nil {
+		t.Fatalf("CaptureAudioClip ogg: %v", err)
+	}
+	if oggMime != "audio/ogg" || !bytes.HasPrefix(oggBytes, []byte("OggS")) || !bytes.Contains(oggBytes, []byte("OpusHead")) {
+		t.Fatalf("unexpected ogg clip: mime=%s len=%d", oggMime, len(oggBytes))
+	}
+
+	if v, a := mgr.Counts(context.Background()); v != 0 || a != 0 {
+		t.Fatalf("expected 0 active capturers after CaptureAudioClip, got v=%d a=%d", v, a)
+	}
+	if len(be.audioStopped) < 2 {
+		t.Fatalf("expected StopNativeAudio called twice, got %d", len(be.audioStopped))
 	}
 }
