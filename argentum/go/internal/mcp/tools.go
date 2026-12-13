@@ -718,7 +718,9 @@ func (s *Server) registerNavigationAndInspectionTools() {
 			} else {
 				return jsonResult(map[string]any{"ok": true}), nil
 			}
-			raw, err := s.evalIsolated(ctx, tab, expr)
+			pollCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			raw, err := s.evalIsolated(pollCtx, tab, expr)
+			cancel()
 			if err == nil && string(raw) == "true" {
 				return jsonResult(map[string]any{"found": true}), nil
 			}

@@ -149,7 +149,7 @@
 +#endif  // CHROME_BROWSER_ARGENTUM_MEDIA_CAPTURE_H_
 --- /dev/null
 +++ b/chrome/browser/argentum/media_capture.cc
-@@ -0,0 +1,683 @@
+@@ -0,0 +1,703 @@
 +// Copyright 2026 The Argentum Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -167,6 +167,7 @@
 +#include "base/memory/unsafe_shared_memory_region.h"
 +#include "base/memory/weak_ptr.h"
 +#include "base/sync_socket.h"
++#include "base/task/sequenced_task_runner.h"
 +#include "base/task/thread_pool.h"
 +#include "content/public/browser/audio_service.h"
 +#include "content/public/browser/browser_task_traits.h"
@@ -366,9 +367,11 @@
 +  void ReinitializeEncoder(const gfx::Size& size) {
 +    if (muxer_) {
 +      muxer_->Flush();
++      FlushMuxedBuffer();
 +    }
++    first_ts_.reset();
 +    muxer_ = std::make_unique<media::WebmMuxer>(
-+        media::AudioCodec::kUnknown, /*has_video=*/true, /*has_audio=*/false,
++        media::AudioCodec::kOpus, /*has_video=*/true, /*has_audio=*/false,
 +        std::make_unique<media::LiveWebmMuxerDelegate>(base::BindRepeating(
 +            &EncoderWorker::OnMuxedChunk, weak_factory_.GetWeakPtr())),
 +        base::Milliseconds(100));
@@ -431,14 +434,29 @@
 +    media::Muxer::EncodedFrame frame(std::move(params), std::move(desc),
 +                                     std::move(buf));
 +    muxer_->PutFrame(std::move(frame), std::max(base::TimeDelta(), rel_ts));
++    FlushMuxedBuffer();
 +  }
 +
 +  void OnMuxedChunk(base::span<const uint8_t> data) {
 +    if (data.empty()) {
 +      return;
 +    }
-+    std::vector<uint8_t> copy(data.begin(), data.end());
-+    chunk_cb_.Run(stream_id_, std::move(copy), last_width_, last_height_);
++    muxed_buf_.insert(muxed_buf_.end(), data.begin(), data.end());
++    if (!flush_scheduled_) {
++      flush_scheduled_ = true;
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(&EncoderWorker::FlushMuxedBuffer,
++                                    weak_factory_.GetWeakPtr()));
++    }
++  }
++
++  void FlushMuxedBuffer() {
++    flush_scheduled_ = false;
++    if (muxed_buf_.empty()) {
++      return;
++    }
++    chunk_cb_.Run(stream_id_, std::move(muxed_buf_), last_width_, last_height_);
++    muxed_buf_.clear();
 +  }
 +
 +  std::string stream_id_;
@@ -454,6 +472,8 @@
 +  int last_width_ = 0;
 +  int last_height_ = 0;
 +  bool encoder_ready_ = false;
++  std::vector<uint8_t> muxed_buf_;
++  bool flush_scheduled_ = false;
 +  base::WeakPtrFactory<EncoderWorker> weak_factory_{this};
 +};
 +

@@ -187,21 +187,41 @@ type VideoStream struct {
 	mu          sync.Mutex
 	subscribers map[chan VideoFrame]struct{}
 	lastFrame   *VideoFrame
+	initHeader  []byte
+	initDone    bool
 	closed      bool
 	unsubCDP    func()
 	stopFn      func()
 }
 
+var (
+	webmEBMLMagic    = []byte{0x1A, 0x45, 0xDF, 0xA3}
+	webmClusterMagic = []byte{0x1F, 0x43, 0xB6, 0x75}
+)
+
 func (s *VideoStream) subscribe() (chan VideoFrame, func()) {
-	ch := make(chan VideoFrame, 16)
+	ch := make(chan VideoFrame, 64)
 	s.mu.Lock()
 	if s.closed {
 		close(ch)
 		s.mu.Unlock()
 		return ch, func() {}
 	}
+	if s.Native && len(s.initHeader) > 0 {
+		hdr := make([]byte, len(s.initHeader))
+		copy(hdr, s.initHeader)
+		ch <- VideoFrame{Data: hdr, Width: s.MaxWidth, Height: s.MaxHeight, Timestamp: time.Now().UTC()}
+	}
 	if s.lastFrame != nil {
-		ch <- *s.lastFrame
+		if !s.Native {
+			ch <- *s.lastFrame
+		} else if cIdx := bytes.Index(s.lastFrame.Data, webmClusterMagic); bytes.HasPrefix(s.lastFrame.Data, webmEBMLMagic) && cIdx >= 0 {
+			cp := *s.lastFrame
+			cp.Data = append([]byte(nil), s.lastFrame.Data[cIdx:]...)
+			ch <- cp
+		} else if !bytes.HasPrefix(s.lastFrame.Data, webmEBMLMagic) && !bytes.Equal(s.lastFrame.Data, s.initHeader) {
+			ch <- *s.lastFrame
+		}
 	}
 	s.subscribers[ch] = struct{}{}
 	s.mu.Unlock()
@@ -220,6 +240,19 @@ func (s *VideoStream) publish(frame VideoFrame) {
 	defer s.mu.Unlock()
 	if s.closed {
 		return
+	}
+	if s.Native {
+		if bytes.HasPrefix(frame.Data, webmEBMLMagic) {
+			s.initHeader = nil
+			s.initDone = false
+		}
+		if !s.initDone && len(s.initHeader) < 65536 {
+			s.initHeader = append(s.initHeader, frame.Data...)
+			if cIdx := bytes.Index(s.initHeader, webmClusterMagic); cIdx > 0 {
+				s.initHeader = append([]byte(nil), s.initHeader[:cIdx]...)
+				s.initDone = true
+			}
+		}
 	}
 	cp := frame
 	s.lastFrame = &cp
