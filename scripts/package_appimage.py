@@ -52,13 +52,10 @@ export APPDIR="$HERE"
 exec "$HERE/usr/bin/argentum" "$@"
 """
 
-ARGENTUM_WRAPPER = """#!/bin/sh
-set -eu
-APPDIR="${APPDIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
-export CHROME_WRAPPER="$APPDIR/usr/bin/argentum"
-export LD_LIBRARY_PATH="$APPDIR/usr/lib/argentum${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-exec "$APPDIR/usr/lib/argentum/chrome" "$@"
-"""
+GOARCH_MAP = {
+    "x86_64": "amd64",
+    "aarch64": "arm64",
+}
 
 
 def repo_root() -> Path:
@@ -142,7 +139,51 @@ def stage_icons(appdir: Path, svg_path: Path) -> None:
     dir_icon.symlink_to("argentum.png")
 
 
-def stage_appdir(appdir: Path, build_dir: Path, svg_path: Path) -> None:
+def build_go_launcher(root: Path, output_bin: Path, arch: str) -> None:
+    go_bin = shutil.which("go")
+    if not go_bin:
+        raise RuntimeError(
+            "'go' toolchain not found on PATH. Run inside the build container ('./scripts/container.sh appimage')."
+        )
+    goarch = GOARCH_MAP.get(arch)
+    if not goarch:
+        raise RuntimeError(f"Unsupported architecture for Go launcher: {arch}")
+
+    go_dir = root / "argentum" / "go"
+    if not (go_dir / "go.mod").is_file():
+        raise RuntimeError(f"Go module not found at {go_dir}")
+
+    env = os.environ.copy()
+    env["CGO_ENABLED"] = "0"
+    env["GOOS"] = "linux"
+    env["GOARCH"] = goarch
+
+    output_bin.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            go_bin,
+            "build",
+            "-trimpath",
+            "-ldflags=-s -w",
+            "-o",
+            str(output_bin),
+            "./cmd/argentum",
+        ],
+        cwd=go_dir,
+        env=env,
+        check=True,
+    )
+    make_executable(output_bin)
+
+
+def stage_appdir(
+    appdir: Path,
+    build_dir: Path,
+    svg_path: Path,
+    root: Path,
+    arch: str,
+    launcher_bin: Path | None = None,
+) -> None:
     if appdir.exists():
         shutil.rmtree(appdir)
     appdir.mkdir(parents=True, exist_ok=True)
@@ -151,9 +192,12 @@ def stage_appdir(appdir: Path, build_dir: Path, svg_path: Path) -> None:
 
     bin_dir = appdir / "usr" / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    wrapper_path = bin_dir / "argentum"
-    wrapper_path.write_text(ARGENTUM_WRAPPER, encoding="utf-8")
-    make_executable(wrapper_path)
+    dst_launcher = bin_dir / "argentum"
+    if launcher_bin is not None:
+        shutil.copy2(launcher_bin, dst_launcher)
+        make_executable(dst_launcher)
+    else:
+        build_go_launcher(root, dst_launcher, arch)
 
     apprun_path = appdir / "AppRun"
     apprun_path.write_text(APPRUN_SCRIPT, encoding="utf-8")
@@ -253,6 +297,12 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Optional GPG key ID/fingerprint used by appimagetool (-s --sign-key)",
     )
+    parser.add_argument(
+        "--launcher-bin",
+        type=Path,
+        default=None,
+        help="Optional prebuilt Go launcher binary to install at usr/bin/argentum",
+    )
     return parser.parse_args()
 
 
@@ -273,18 +323,19 @@ def main() -> int:
         return 1
 
     runtime_file = args.runtime_file.resolve() if args.runtime_file else None
+    launcher_bin = args.launcher_bin.resolve() if args.launcher_bin else None
     if args.work_dir:
         work_dir = args.work_dir.resolve()
         work_dir.mkdir(parents=True, exist_ok=True)
         appdir = work_dir / "Argentum.AppDir"
-        stage_appdir(appdir, build_dir, svg_path)
+        stage_appdir(appdir, build_dir, svg_path, root, args.arch, launcher_bin)
         run_appimagetool(appdir, output_path, args.arch, runtime_file, args.gpg_key)
         if not args.keep_appdir:
             shutil.rmtree(appdir, ignore_errors=True)
     else:
         with tempfile.TemporaryDirectory(prefix="argentum-appdir-") as tmpdir:
             appdir = Path(tmpdir) / "Argentum.AppDir"
-            stage_appdir(appdir, build_dir, svg_path)
+            stage_appdir(appdir, build_dir, svg_path, root, args.arch, launcher_bin)
             run_appimagetool(appdir, output_path, args.arch, runtime_file, args.gpg_key)
 
     size_mb = output_path.stat().st_size / (1024 * 1024)
