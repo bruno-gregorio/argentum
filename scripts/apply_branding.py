@@ -16,6 +16,9 @@ EXPORT_SIZES = (16, 22, 24, 32, 48, 64, 128, 256, 512)
 ICO_SIZES = (16, 32, 48, 64, 128, 256)
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
+SVG_CMD_RE = re.compile(r"[MCZ]|-?\d+(?:\.\d+)?")
+SVG_PATH_RE = re.compile(r'<path\b[^>]*\bd="([^"]*)"[^>]*/?>', re.DOTALL)
+
 CHROMIUM_WORD_RE = re.compile(r"\bChromium\b(?!OS)")
 PH_SPLIT_RE = re.compile(r"(<ph\b[^>]*?(?:/>|>.*?</ph>))", re.DOTALL)
 MESSAGE_RE = re.compile(r"<message\b([^>]*?)(?<!/)>(.*?)</message>", re.DOTALL)
@@ -56,6 +59,236 @@ GRIT_BUNDLES = (
 
 def default_svg_path() -> Path:
     return Path(__file__).resolve().parent.parent / "assets" / "branding" / "argentum-logo.svg"
+
+
+def default_symbolic_svg_path() -> Path:
+    return Path(__file__).resolve().parent.parent / "assets" / "branding" / "argentum-symbolic.svg"
+
+
+SvgCmd = tuple[str, tuple[float, ...]]
+
+
+def parse_symbolic_svg_commands(symbolic_svg_path: Path) -> list[SvgCmd]:
+    """Parse M/C/Z commands from the canonical 24x24 symbolic SVG."""
+    root = ET.fromstring(symbolic_svg_path.read_text(encoding="utf-8"))
+    path_d: str | None = None
+    for el in root.iter():
+        if el.tag.endswith("path") and "d" in el.attrib:
+            path_d = el.attrib["d"]
+            break
+    if not path_d:
+        raise ValueError(f"No <path d=...> found in {symbolic_svg_path}")
+
+    tokens = SVG_CMD_RE.findall(path_d)
+    commands: list[SvgCmd] = []
+    i = 0
+    while i < len(tokens):
+        cmd = tokens[i]
+        if cmd == "M":
+            commands.append(("M", (float(tokens[i + 1]), float(tokens[i + 2]))))
+            i += 3
+        elif cmd == "C":
+            coords = tuple(float(tokens[i + j]) for j in range(1, 7))
+            commands.append(("C", coords))
+            i += 7
+        elif cmd == "Z":
+            commands.append(("Z", ()))
+            i += 1
+        else:
+            raise ValueError(f"Unsupported SVG path command {cmd!r} in {symbolic_svg_path}")
+    return commands
+
+
+def _fmt_num(val: float, decimals: int) -> str:
+    s = f"{val:.{decimals}f}".rstrip("0").rstrip(".")
+    return "0" if s == "-0" else s
+
+
+def transform_svg_path(
+    commands: list[SvgCmd],
+    scale_x: float,
+    scale_y: float,
+    tx: float = 0.0,
+    ty: float = 0.0,
+    decimals: int = 2,
+) -> str:
+    """Project 24x24 M/C/Z path commands into another SVG coordinate space."""
+    parts: list[str] = []
+    for cmd, args in commands:
+        if cmd == "M":
+            parts.append(f"M {_fmt_num(args[0] * scale_x + tx, decimals)} {_fmt_num(args[1] * scale_y + ty, decimals)}")
+        elif cmd == "C":
+            pts = [
+                _fmt_num(args[k] * (scale_x if k % 2 == 0 else scale_y) + (tx if k % 2 == 0 else ty), decimals)
+                for k in range(6)
+            ]
+            parts.append("C " + " ".join(pts))
+        elif cmd == "Z":
+            parts.append("Z")
+    return " ".join(parts)
+
+
+def emit_chromium_vector_icon(commands: list[SvgCmd], canvas_size: int) -> str:
+    """Emit a Chromium .icon vector icon file scaled from the 24x24 canonical paths."""
+    scale = canvas_size / 24.0
+
+    def fmt_f(val: float) -> str:
+        s = _fmt_num(val * scale, 2)
+        return f"{s}f" if "." in s else s
+
+    lines = [
+        "// Copyright 2026 The Argentum Authors",
+        "// Use of this source code is governed by a BSD-style license that can be",
+        "// found in the LICENSE file.",
+        "",
+        f"CANVAS_DIMENSIONS, {canvas_size},",
+        "FILL_RULE_NONZERO,",
+    ]
+    body_lines: list[str] = []
+    for cmd, args in commands:
+        if cmd == "M":
+            body_lines.append(f"MOVE_TO, {fmt_f(args[0])}, {fmt_f(args[1])},")
+        elif cmd == "C":
+            pts = ", ".join(fmt_f(a) for a in args)
+            body_lines.append(f"CUBIC_TO, {pts},")
+        elif cmd == "Z":
+            body_lines.append("CLOSE,")
+
+    if not body_lines or body_lines[-1] != "CLOSE,":
+        raise ValueError("Expected vector icon commands to end with CLOSE")
+    body_lines[-1] = "CLOSE"
+    lines.extend(body_lines)
+    return "\n".join(lines) + "\n"
+
+
+def replace_group_paths(
+    text: str,
+    group_pattern: str,
+    new_path_d: str,
+    *,
+    expected_count: int,
+    file_label: Path,
+) -> str:
+    """Replace the <path d="..."> inside all matching <g ...> blocks."""
+    group_re = re.compile(rf"({group_pattern})(.*?)(</g>)", re.DOTALL)
+    matches = list(group_re.finditer(text))
+    if len(matches) != expected_count:
+        raise RuntimeError(
+            f"Expected {expected_count} match(es) for {group_pattern!r} in {file_label}, found {len(matches)}"
+        )
+
+    def repl_group(m: re.Match[str]) -> str:
+        header, body, footer = m.group(1), m.group(2), m.group(3)
+        body_updated, count = SVG_PATH_RE.subn(
+            lambda pm: re.sub(r'\bd="[^"]*"', f'd="{new_path_d}"', pm.group(0), count=1),
+            body,
+            count=1,
+        )
+        if count != 1:
+            raise RuntimeError(f"Expected 1 <path> inside {group_pattern!r} in {file_label}, found {count}")
+        return header + body_updated + footer
+
+    return group_re.sub(repl_group, text)
+
+
+def write_if_changed(path: Path, new_text: str, dry_run: bool, label: str) -> None:
+    if not path.is_file():
+        raise FileNotFoundError(f"Expected branding target not found: {path}")
+    old_text = path.read_text(encoding="utf-8")
+    if old_text == new_text:
+        return
+    if dry_run:
+        print(f"[dry-run] {label} -> {path}")
+    else:
+        path.write_text(new_text, encoding="utf-8")
+        print(f"{label} -> {path}")
+
+
+def apply_symbolic_icons(symbolic_svg_path: Path, src_dir: Path, dry_run: bool) -> None:
+    """Inject monochrome Argentum silhouette into WebUI iconsets, SVGs, and native .icon files."""
+    commands = parse_symbolic_svg_commands(symbolic_svg_path)
+    path_24 = transform_svg_path(commands, 1.0, 1.0)
+    path_960 = transform_svg_path(commands, 40.0, 40.0, 0.0, -960.0, decimals=0)
+    path_20 = transform_svg_path(commands, 20.0 / 24.0, 20.0 / 24.0)
+    path_16 = transform_svg_path(commands, 16.0 / 24.0, 16.0 / 24.0)
+
+    # 1. ui/webui/resources/cr_elements/icons.html.ts (24x24 & 0 -960 960 960)
+    cr_icons = src_dir / "ui" / "webui" / "resources" / "cr_elements" / "icons.html.ts"
+    text = cr_icons.read_text(encoding="utf-8")
+    text = replace_group_paths(
+        text, r'<g id="chrome-product">', path_24, expected_count=1, file_label=cr_icons
+    )
+    text = replace_group_paths(
+        text,
+        r'<g id="chrome-product" viewBox="0 -960 960 960">',
+        path_960,
+        expected_count=1,
+        file_label=cr_icons,
+    )
+    write_if_changed(cr_icons, text, dry_run, "update symbolic cr-elements icons")
+
+    # 2. chrome/browser/resources/settings/icons.html.ts (20x20, rounded and legacy iconsets)
+    settings_icons = src_dir / "chrome" / "browser" / "resources" / "settings" / "icons.html.ts"
+    text = replace_group_paths(
+        settings_icons.read_text(encoding="utf-8"),
+        r'<g id="chrome-product">',
+        path_20,
+        expected_count=2,
+        file_label=settings_icons,
+    )
+    write_if_changed(settings_icons, text, dry_run, "update symbolic settings icons")
+
+    # 3. chrome/browser/resources/webui_toolbar/icons.ts (24x24)
+    toolbar_icons = src_dir / "chrome" / "browser" / "resources" / "webui_toolbar" / "icons.ts"
+    text = replace_group_paths(
+        toolbar_icons.read_text(encoding="utf-8"),
+        r'<g id="chrome_product" viewBox="0 0 24 24">',
+        path_24,
+        expected_count=1,
+        file_label=toolbar_icons,
+    )
+    write_if_changed(toolbar_icons, text, dry_run, "update symbolic webui_toolbar icon")
+
+    # 4. chrome/browser/resources/webui_browser/icons.html.ts (16x16, both iconsets)
+    browser_icons = src_dir / "chrome" / "browser" / "resources" / "webui_browser" / "icons.html.ts"
+    text = replace_group_paths(
+        browser_icons.read_text(encoding="utf-8"),
+        r'<g id="chrome-product" viewBox="0 0 16 16">',
+        path_16,
+        expected_count=2,
+        file_label=browser_icons,
+    )
+    write_if_changed(browser_icons, text, dry_run, "update symbolic webui_browser icons")
+
+    # 5. cr_components/searchbox/icons/chrome_product_cr23*.svg (16x16)
+    searchbox_dir = src_dir / "ui" / "webui" / "resources" / "cr_components" / "searchbox" / "icons"
+    write_if_changed(
+        searchbox_dir / "chrome_product_cr23.svg",
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="{path_16}"/></svg>\n',
+        dry_run,
+        "update symbolic searchbox cr23 icon",
+    )
+    write_if_changed(
+        searchbox_dir / "chrome_product_cr23_old.svg",
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" viewBox="0 0 16 16"><path fill="#000" d="{path_16}"/></svg>\n',
+        dry_run,
+        "update symbolic searchbox legacy icon",
+    )
+
+    # 6-9. Native Chromium .icon vector icons
+    vector_icon_targets = (
+        ("components/omnibox/browser/vector_icons/chrome_product.icon", 24),
+        ("components/omnibox/browser/vector_icons/product_chrome_refresh_old.icon", 15),
+        ("chrome/app/vector_icons/chrome_product.icon", 16),
+        ("components/vector_icons/chromium/product.icon", 24),
+    )
+    for rel_path, dim in vector_icon_targets:
+        write_if_changed(
+            src_dir / rel_path,
+            emit_chromium_vector_icon(commands, dim),
+            dry_run,
+            f"update vector icon ({dim}dp)",
+        )
 
 
 def detect_rasterizer() -> str:
@@ -312,9 +545,363 @@ def rebrand_xtb_file(xtb_path: Path, id_map: dict[str, tuple[str, str]], dry_run
         xtb_path.write_text(updated, encoding="utf-8")
 
 
+def patch_source_file(path: Path, replacements: tuple[tuple[str, str], ...], dry_run: bool) -> None:
+    """Apply exact, idempotent, fail-fast source code substitutions."""
+    if not path.is_file():
+        raise FileNotFoundError(f"Expected source file not found: {path}")
+    text = path.read_text(encoding="utf-8")
+    updated = text
+    for old, new in replacements:
+        if new in updated:
+            continue
+        if old not in updated:
+            raise RuntimeError(f"Branding anchor not found in {path}: {old[:120]!r}")
+        updated = updated.replace(old, new, 1)
+
+    if updated != text:
+        if dry_run:
+            print(f"[dry-run] patch URL scheme -> {path}")
+        else:
+            path.write_text(updated, encoding="utf-8")
+            print(f"patched URL scheme -> {path}")
+
+
+def apply_url_scheme_branding(src_dir: Path, dry_run: bool) -> None:
+    """Wire argentum:// internal URL alias and display rewriting while preserving chrome:// internals."""
+    file_patches: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+        (
+            "chrome/common/chrome_content_client.cc",
+            (
+                (
+                    "    chrome::kChromeNativeScheme,        chrome::kChromeSearchScheme,\n",
+                    '    chrome::kChromeNativeScheme,        chrome::kChromeSearchScheme,\n    "argentum",\n',
+                ),
+            ),
+        ),
+        (
+            "chrome/browser/profiles/profile_io_data.cc",
+            (
+                (
+                    "      content::kChromeUIScheme,\n",
+                    '      content::kChromeUIScheme,\n      "argentum",\n',
+                ),
+            ),
+        ),
+        (
+            "components/url_formatter/url_fixer.cc",
+            (
+                (
+                    'const char kChromeUIScheme[] = "chrome";\n',
+                    'const char kChromeUIScheme[] = "chrome";\nconst char kArgentumScheme[] = "argentum";\n',
+                ),
+                (
+                    "          (url::IsStandard(scheme) || scheme == url::kAboutScheme ||\n"
+                    "           scheme == kChromeUIScheme || scheme == url::kFileScheme)) {",
+                    "          (url::IsStandard(scheme) || scheme == url::kAboutScheme ||\n"
+                    "           scheme == kChromeUIScheme || scheme == kArgentumScheme ||\n"
+                    "           scheme == url::kFileScheme)) {",
+                ),
+                (
+                    "  if ((scheme != url::kAboutScheme) && (scheme != kChromeUIScheme) &&\n"
+                    "      (scheme != kDevToolsScheme) && !url::IsStandard(scheme)) {",
+                    "  if ((scheme != url::kAboutScheme) && (scheme != kChromeUIScheme) &&\n"
+                    "      (scheme != kArgentumScheme) && (scheme != kDevToolsScheme) &&\n"
+                    "      !url::IsStandard(scheme)) {",
+                ),
+                (
+                    "  bool chrome_url =\n"
+                    "      (scheme == url::kAboutScheme) || (scheme == kChromeUIScheme);\n"
+                    "  bool devtools_url = (scheme == kDevToolsScheme);\n"
+                    "  if (chrome_url || devtools_url || url::IsStandard(scheme)) {\n"
+                    "    // Replace the about: scheme with the chrome: scheme.\n"
+                    "    std::string url(scheme == url::kAboutScheme ? kChromeUIScheme : scheme);",
+                    "  bool chrome_url = (scheme == url::kAboutScheme) ||\n"
+                    "                    (scheme == kChromeUIScheme) ||\n"
+                    "                    (scheme == kArgentumScheme);\n"
+                    "  bool devtools_url = (scheme == kDevToolsScheme);\n"
+                    "  if (chrome_url || devtools_url || url::IsStandard(scheme)) {\n"
+                    "    // Replace the about: scheme with the argentum: scheme.\n"
+                    "    std::string url(scheme == url::kAboutScheme ? kArgentumScheme : scheme);",
+                ),
+                (
+                    "bool IsEquivalentScheme(const std::string& scheme1,\n"
+                    "                        const std::string& scheme2) {\n"
+                    "  return scheme1 == scheme2 ||\n"
+                    "         (scheme1 == url::kAboutScheme && scheme2 == kChromeUIScheme) ||\n"
+                    "         (scheme1 == kChromeUIScheme && scheme2 == url::kAboutScheme);\n"
+                    "}",
+                    "bool IsEquivalentScheme(const std::string& scheme1,\n"
+                    "                        const std::string& scheme2) {\n"
+                    "  auto is_internal = [](const std::string& s) {\n"
+                    "    return s == url::kAboutScheme || s == kChromeUIScheme ||\n"
+                    "           s == kArgentumScheme;\n"
+                    "  };\n"
+                    "  return scheme1 == scheme2 || (is_internal(scheme1) && is_internal(scheme2));\n"
+                    "}",
+                ),
+            ),
+        ),
+        (
+            "chrome/browser/chrome_content_browser_client.cc",
+            (
+                (
+                    "void ChromeContentBrowserClient::BrowserURLHandlerCreated(\n"
+                    "    BrowserURLHandler* handler) {\n",
+                    "namespace {\n"
+                    "bool HandleArgentumSchemeRewrite(GURL* url,\n"
+                    "                                 content::BrowserContext* browser_context) {\n"
+                    '  if (url->SchemeIs("argentum")) {\n'
+                    "    GURL::Replacements replacements;\n"
+                    "    replacements.SetSchemeStr(content::kChromeUIScheme);\n"
+                    "    *url = url->ReplaceComponents(replacements);\n"
+                    "  }\n"
+                    "  return false;\n"
+                    "}\n"
+                    "}  // namespace\n\n"
+                    "void ChromeContentBrowserClient::BrowserURLHandlerCreated(\n"
+                    "    BrowserURLHandler* handler) {\n"
+                    "  handler->AddHandlerPair(&HandleArgentumSchemeRewrite,\n"
+                    "                          BrowserURLHandler::null_handler());\n\n",
+                ),
+                (
+                    "bool ChromeContentBrowserClient::HandleWebUI(\n"
+                    "    GURL* url,\n"
+                    "    content::BrowserContext* browser_context) {\n"
+                    "  CHECK(browser_context, base::NotFatalUntil::M163);\n",
+                    "bool ChromeContentBrowserClient::HandleWebUI(\n"
+                    "    GURL* url,\n"
+                    "    content::BrowserContext* browser_context) {\n"
+                    "  CHECK(browser_context, base::NotFatalUntil::M163);\n\n"
+                    '  if (url->SchemeIs("argentum")) {\n'
+                    "    GURL::Replacements replacements;\n"
+                    "    replacements.SetSchemeStr(content::kChromeUIScheme);\n"
+                    "    *url = url->ReplaceComponents(replacements);\n"
+                    "  }\n",
+                ),
+                (
+                    "// static\n"
+                    "bool ChromeContentBrowserClient::HandleWebUIReverse(\n"
+                    "    GURL* url,\n"
+                    "    content::BrowserContext* browser_context) {\n"
+                    "#if BUILDFLAG(CHROME_ROOT_STORE_CERT_MANAGEMENT_UI)\n"
+                    "  // No need to actually reverse-rewrite the URL, but return true to update the\n"
+                    "  // displayed URL when rewriting chrome://settings/certificates to\n"
+                    "  // chrome://certificate-manager\n"
+                    "  if (url->SchemeIs(content::kChromeUIScheme) &&\n"
+                    "      url->host() == chrome::kChromeUICertificateManagerHost) {\n"
+                    "    return true;\n"
+                    "  }\n"
+                    "#endif  // BUILDFLAG(CHROME_ROOT_STORE_CERT_MANAGEMENT_UI)\n\n"
+                    "  // No need to actually reverse-rewrite the URL, but return true to update the\n"
+                    "  // displayed URL when rewriting chrome://omnibox to\n"
+                    "  // chrome://omnibox-internals.\n"
+                    "  if (url->SchemeIs(content::kChromeUIScheme) &&\n"
+                    "      url->host() == chrome::kChromeUIOmniboxInternalsHost) {\n"
+                    "    return true;\n"
+                    "  }\n\n"
+                    "  // No need to actually reverse-rewrite the URL, but return true to update the\n"
+                    "  // displayed URL when rewriting chrome://help to chrome://settings/help.\n"
+                    "  return url->SchemeIs(content::kChromeUIScheme) &&\n"
+                    "         url->host() == chrome::kChromeUISettingsHost;\n"
+                    "}",
+                    "// static\n"
+                    "bool ChromeContentBrowserClient::HandleWebUIReverse(\n"
+                    "    GURL* url,\n"
+                    "    content::BrowserContext* browser_context) {\n"
+                    "  if (url->SchemeIs(content::kChromeUIScheme)) {\n"
+                    "    GURL::Replacements replacements;\n"
+                    '    replacements.SetSchemeStr("argentum");\n'
+                    "    *url = url->ReplaceComponents(replacements);\n"
+                    "    return true;\n"
+                    "  }\n"
+                    "  return false;\n"
+                    "}",
+                ),
+            ),
+        ),
+        (
+            "chrome/browser/browser_about_handler.cc",
+            (
+                (
+                    "bool HandleNonNavigationAboutURL(const GURL& url,\n"
+                    "                                 content::BrowserContext* context) {\n"
+                    "  if (!IsNonNavigationAboutUrl(url)) {\n"
+                    "    return false;\n"
+                    "  }\n\n"
+                    "  // TODO(crbug.com/418187845): Remove this check once Android is supported.\n"
+                    "  if (context) {\n"
+                    "    PolicyBlocklistService* service =\n"
+                    "        ChromePolicyBlocklistServiceFactory::GetForProfile(\n"
+                    "            Profile::FromBrowserContext(context));\n"
+                    "    using URLBlocklistState = policy::URLBlocklist::URLBlocklistState;\n"
+                    "    if (service->GetURLBlocklistState(url) ==\n"
+                    "        URLBlocklistState::URL_IN_BLOCKLIST) {\n"
+                    "      return true;\n"
+                    "    }\n"
+                    "  }\n\n"
+                    "  const std::string spec(url.spec());",
+                    "bool HandleNonNavigationAboutURL(const GURL& url,\n"
+                    "                                 content::BrowserContext* context) {\n"
+                    "  GURL normalized_url = url;\n"
+                    '  if (normalized_url.SchemeIs("argentum")) {\n'
+                    "    GURL::Replacements replacements;\n"
+                    "    replacements.SetSchemeStr(content::kChromeUIScheme);\n"
+                    "    normalized_url = normalized_url.ReplaceComponents(replacements);\n"
+                    "  }\n\n"
+                    "  if (!IsNonNavigationAboutUrl(normalized_url)) {\n"
+                    "    return false;\n"
+                    "  }\n\n"
+                    "  // TODO(crbug.com/418187845): Remove this check once Android is supported.\n"
+                    "  if (context) {\n"
+                    "    PolicyBlocklistService* service =\n"
+                    "        ChromePolicyBlocklistServiceFactory::GetForProfile(\n"
+                    "            Profile::FromBrowserContext(context));\n"
+                    "    using URLBlocklistState = policy::URLBlocklist::URLBlocklistState;\n"
+                    "    if (service->GetURLBlocklistState(normalized_url) ==\n"
+                    "        URLBlocklistState::URL_IN_BLOCKLIST) {\n"
+                    "      return true;\n"
+                    "    }\n"
+                    "  }\n\n"
+                    "  const std::string spec(normalized_url.spec());",
+                ),
+            ),
+        ),
+        (
+            "chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc",
+            (
+                (
+                    "std::string\n"
+                    "ChromeAutocompleteProviderClient::GetEmbedderRepresentationOfAboutScheme()\n"
+                    "    const {\n"
+                    "  return content::kChromeUIScheme;\n"
+                    "}",
+                    "std::string\n"
+                    "ChromeAutocompleteProviderClient::GetEmbedderRepresentationOfAboutScheme()\n"
+                    "    const {\n"
+                    '  return "argentum";\n'
+                    "}",
+                ),
+                (
+                    "std::vector<std::u16string>\n"
+                    "ChromeAutocompleteProviderClient::GetBuiltinsToProvideAsUserTypes() {\n"
+                    "  std::vector<std::u16string> builtins_to_provide;\n"
+                    "  builtins_to_provide.push_back(chrome::kChromeUIChromeURLsURL16);\n"
+                    "  builtins_to_provide.push_back(chrome::kChromeUIFlagsURL16);\n"
+                    "#if !BUILDFLAG(IS_ANDROID)\n"
+                    "  builtins_to_provide.push_back(chrome::kChromeUISettingsURL16);\n"
+                    "#endif\n"
+                    "  builtins_to_provide.push_back(chrome::kChromeUIVersionURL16);\n"
+                    "  return builtins_to_provide;\n"
+                    "}",
+                    "std::vector<std::u16string>\n"
+                    "ChromeAutocompleteProviderClient::GetBuiltinsToProvideAsUserTypes() {\n"
+                    "  std::vector<std::u16string> builtins_to_provide;\n"
+                    '  builtins_to_provide.push_back(u"argentum://chrome-urls");\n'
+                    '  builtins_to_provide.push_back(u"argentum://flags");\n'
+                    "#if !BUILDFLAG(IS_ANDROID)\n"
+                    '  builtins_to_provide.push_back(u"argentum://settings");\n'
+                    "#endif\n"
+                    '  builtins_to_provide.push_back(u"argentum://version");\n'
+                    "  return builtins_to_provide;\n"
+                    "}",
+                ),
+            ),
+        ),
+        (
+            "components/omnibox/browser/builtin_provider.cc",
+            (
+                (
+                    "    if (url.SchemeIs(client_->GetEmbedderRepresentationOfAboutScheme()) &&",
+                    "    if ((url.SchemeIs(client_->GetEmbedderRepresentationOfAboutScheme()) ||\n"
+                    '         url.SchemeIs("chrome")) &&',
+                ),
+            ),
+        ),
+        (
+            "chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc",
+            (
+                (
+                    "  if (url.SchemeIs(content::kChromeUIScheme)) {",
+                    '  if (url.SchemeIs(content::kChromeUIScheme) || url.SchemeIs("argentum")) {',
+                ),
+                (
+                    "    return url.SchemeIs(content::kChromeUIScheme) &&\n"
+                    "           url.GetHost() == chrome::kChromeUIContextualTasksHost &&\n"
+                    "           base::FeatureList::IsEnabled(contextual_tasks::kContextualTasks);",
+                    '    return (url.SchemeIs(content::kChromeUIScheme) || url.SchemeIs("argentum")) &&\n'
+                    "           url.GetHost() == chrome::kChromeUIContextualTasksHost &&\n"
+                    "           base::FeatureList::IsEnabled(contextual_tasks::kContextualTasks);",
+                ),
+            ),
+        ),
+        (
+            "chrome/browser/ui/views/location_bar/location_icon_state_helper.cc",
+            (
+                (
+                    "  if (model->GetURL().SchemeIs(content::kChromeUIScheme) ||",
+                    "  if (model->GetURL().SchemeIs(content::kChromeUIScheme) ||\n"
+                    '      model->GetURL().SchemeIs("argentum") ||',
+                ),
+                (
+                    "  if (url.SchemeIs(content::kChromeUIScheme) ||\n"
+                    "      url.SchemeIs(extensions::kExtensionScheme) ||",
+                    '  if (url.SchemeIs(content::kChromeUIScheme) || url.SchemeIs("argentum") ||\n'
+                    "      url.SchemeIs(extensions::kExtensionScheme) ||",
+                ),
+            ),
+        ),
+        (
+            "components/page_info/page_info.cc",
+            (
+                (
+                    "  return url.SchemeIs(content::kChromeUIScheme) ||\n"
+                    "         url.SchemeIs(content::kChromeDevToolsScheme) ||",
+                    '  return url.SchemeIs(content::kChromeUIScheme) || url.SchemeIs("argentum") ||\n'
+                    "         url.SchemeIs(content::kChromeDevToolsScheme) ||",
+                ),
+                (
+                    "  DCHECK(!url.SchemeIs(content::kChromeUIScheme) &&\n"
+                    "         !url.SchemeIs(content::kChromeDevToolsScheme) &&",
+                    '  DCHECK(!url.SchemeIs(content::kChromeUIScheme) && !url.SchemeIs("argentum") &&\n'
+                    "         !url.SchemeIs(content::kChromeDevToolsScheme) &&",
+                ),
+                (
+                    "  if (url.SchemeIs(content::kChromeUIScheme) || is_chrome_ui_native_scheme) {",
+                    '  if (url.SchemeIs(content::kChromeUIScheme) || url.SchemeIs("argentum") ||\n'
+                    "      is_chrome_ui_native_scheme) {",
+                ),
+            ),
+        ),
+        (
+            "chrome/browser/ui/views/page_info/page_info_bubble_view.cc",
+            (
+                (
+                    "    CHECK(url.SchemeIs(content::kChromeUIScheme));",
+                    '    CHECK(url.SchemeIs(content::kChromeUIScheme) || url.SchemeIs("argentum"));',
+                ),
+            ),
+        ),
+        (
+            "chrome/browser/ui/omnibox/omnibox_context_menu_controller.cc",
+            (
+                (
+                    "         !url.SchemeIs(content::kChromeUIScheme) &&\n"
+                    "         !url.SchemeIs(content::kChromeUIUntrustedScheme) &&",
+                    '         !url.SchemeIs(content::kChromeUIScheme) && !url.SchemeIs("argentum") &&\n'
+                    "         !url.SchemeIs(content::kChromeUIUntrustedScheme) &&",
+                ),
+            ),
+        ),
+    )
+
+    for rel_path, replacements in file_patches:
+        patch_source_file(src_dir / rel_path, replacements, dry_run)
+
+
 def apply_text_branding(src_dir: Path, dry_run: bool) -> None:
     apply_branding_file(src_dir, dry_run)
     apply_linux_paths(src_dir, dry_run)
+    apply_url_scheme_branding(src_dir, dry_run)
 
     for grd_rels, xtb_glob in GRIT_BUNDLES:
         bundle_id_map: dict[str, tuple[str, str]] = {}
@@ -340,6 +927,7 @@ def apply_text_branding(src_dir: Path, dry_run: bool) -> None:
 def apply_to_chromium_src(
     backend: str | None,
     svg_path: Path,
+    symbolic_svg_path: Path,
     src_dir: Path,
     dry_run: bool,
     *,
@@ -381,6 +969,8 @@ def apply_to_chromium_src(
         if replaced == 0:
             print(f"warning: no matching Chromium product icons found under {theme_root}", file=sys.stderr)
 
+        apply_symbolic_icons(symbolic_svg_path, src_dir, dry_run)
+
     if apply_text:
         apply_text_branding(src_dir, dry_run)
 
@@ -392,6 +982,12 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         default=default_svg_path(),
         help="Path to source SVG logo (default: assets/branding/argentum-logo.svg)",
+    )
+    parser.add_argument(
+        "--symbolic-svg",
+        type=Path,
+        default=default_symbolic_svg_path(),
+        help="Path to monochrome 24x24 symbolic SVG (default: assets/branding/argentum-symbolic.svg)",
     )
     parser.add_argument(
         "--export-dir",
@@ -411,7 +1007,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--skip-text",
         action="store_true",
-        help="Skip product name, Grit string, and profile path rebranding on --src",
+        help="Skip product name, Grit string, URL scheme, and profile path rebranding on --src",
     )
     parser.add_argument(
         "--dry-run",
@@ -427,9 +1023,13 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     svg_path = args.svg.resolve()
+    symbolic_svg_path = args.symbolic_svg.resolve()
     needs_icons = bool(args.export_dir or (args.src and not args.skip_icons))
     if needs_icons and not svg_path.is_file():
         print(f"error: SVG file not found: {svg_path}", file=sys.stderr)
+        return 1
+    if args.src and not args.skip_icons and not symbolic_svg_path.is_file():
+        print(f"error: Symbolic SVG file not found: {symbolic_svg_path}", file=sys.stderr)
         return 1
 
     backend = "dry-run" if args.dry_run else (detect_rasterizer() if needs_icons else None)
@@ -440,6 +1040,7 @@ def main() -> int:
         apply_to_chromium_src(
             backend,
             svg_path,
+            symbolic_svg_path,
             args.src,
             args.dry_run,
             apply_icons=not args.skip_icons,
