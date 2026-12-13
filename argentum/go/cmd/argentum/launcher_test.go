@@ -150,6 +150,47 @@ func TestPrepareLaunchProfileAndGeoIP(t *testing.T) {
 	}
 }
 
+func TestParseFlagsMCP(t *testing.T) {
+	in := []string{
+		"--user-data-dir=/tmp/arg-prof",
+		"--mcp-port=10800",
+		"--mcp-max-ports", "5",
+		"--mcp-caps=media,network",
+		"--mcp-allow-upload-dir=/tmp/uploads",
+		"--mcp-download-dir=/tmp/downloads",
+		"--mcp-max-sessions=12",
+		"--mcp-max-tabs-per-agent=4",
+		"--mcp-max-total-tabs=20",
+		"--headless=new",
+	}
+	opts, chromeArgs, err := ParseFlags(in)
+	if err != nil {
+		t.Fatalf("ParseFlags: %v", err)
+	}
+	wantChrome := []string{"--user-data-dir=/tmp/arg-prof", "--headless=new"}
+	if !reflect.DeepEqual(chromeArgs, wantChrome) {
+		t.Fatalf("chromeArgs = %v, want %v", chromeArgs, wantChrome)
+	}
+	if opts.MCPPort != 10800 || opts.MCPMaxPorts != 5 || !opts.HasMCPPort {
+		t.Fatalf("unexpected MCP port opts: %+v", opts)
+	}
+	if opts.UserDataDir != "/tmp/arg-prof" || len(opts.MCPCaps) != 1 || opts.MCPCaps[0] != "media,network" {
+		t.Fatalf("unexpected MCP opts: %+v", opts)
+	}
+	if opts.MCPDownloadDir != "/tmp/downloads" || opts.MCPMaxSessions != 12 || opts.MCPMaxTabsAgent != 4 || opts.MCPMaxTotalTabs != 20 {
+		t.Fatalf("unexpected MCP quota/dir opts: %+v", opts)
+	}
+
+	// Default port=10787 and maxPorts=9 when omitted.
+	defOpts, _, err := ParseFlags([]string{"--headless=new"})
+	if err != nil {
+		t.Fatalf("ParseFlags defaults: %v", err)
+	}
+	if defOpts.MCPPort != 10787 || defOpts.MCPMaxPorts != 9 || defOpts.DisableMCP {
+		t.Fatalf("unexpected MCP defaults: %+v", defOpts)
+	}
+}
+
 func buildSingleEntryMMDB(t *testing.T, ipStr, country, tz string, lat, lon float64) []byte {
 	t.Helper()
 	ip4 := net.ParseIP(ipStr).To4()
