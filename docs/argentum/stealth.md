@@ -86,6 +86,21 @@ Runtime identity overrides are passed as JSON via `ARGENTUM_CONFIG` (inline JSON
 }
 ```
 
+## Go Launcher & AppImage Runtime
+
+`package_appimage.py` compiles [cmd/argentum](../../argentum/go/cmd/argentum/) with `CGO_ENABLED=0` and bundles it as `usr/bin/argentum` (no Python runtime is shipped). The launcher strips `--argentum-*` flags, optionally builds `ARGENTUM_CONFIG`, sets `LD_LIBRARY_PATH` and `CHROME_WRAPPER`, and hands off via `syscall.Exec` to `usr/lib/argentum/chrome`.
+
+- **Profile generation** — `--argentum-profile`, `--argentum-os=<windows|macos|linux>`, and `--argentum-seed=<n>` synthesize a coherent hardware/software preset without setting `ARGENTUM_CONFIG` manually; omit these flags to pass through any existing `ARGENTUM_CONFIG` untouched.
+- **External config & inspection** — `--argentum-config=<path|json>` loads a base config, and `--argentum-print-config` writes the resolved JSON to stdout without launching Chromium.
+- **Proxy-aware GeoIP** — `--argentum-geoip` with `--argentum-geoip-db=<path>` (or `ARGENTUM_GEOIP_DB` / `usr/share/argentum/GeoLite2-City.mmdb`) probes the exit IP via HTTP or SOCKS5 (`--argentum-proxy` or Chromium's `--proxy-server`), applying timezone, locale, coordinates, and `webrtc.ipv4`/`ipv6`.
+
+  ```sh
+  ./Argentum-*-x86_64.AppImage \
+    --argentum-profile --argentum-os=windows --argentum-seed=133742 \
+    --proxy-server=socks5://user:pass@127.0.0.1:1080 \
+    --argentum-geoip --argentum-geoip-db=/path/to/GeoLite2-City.mmdb
+  ```
+
 ## TDD Mock Detection Workflow
 
 1. **Start the mock detection dev server** (interactive HTML UI + machine-readable `window.__DETECTION_RESULT__`):
@@ -94,16 +109,16 @@ Runtime identity overrides are passed as JSON via `ARGENTUM_CONFIG` (inline JSON
    cd argentum/go && go run ./cmd/detect-server
    ```
 
-2. **Run Go unit tests** (config schema, WebSocket/CDP framing, server routes):
+2. **Run Go unit tests** (config schema, profile generator, MMDB/SOCKS5 GeoIP, launcher, WebSocket/CDP framing, server routes):
 
    ```sh
-   cd argentum/go && go test -v ./internal/...
+   cd argentum/go && go test -v ./internal/... ./cmd/...
    ```
 
-3. **Run E2E stealth tests** against `build/src/out/Default/chrome` (or override via `ARGENTUM_BIN`):
+3. **Run E2E stealth tests** against `build/src/out/Default/chrome` and the packaged AppImage (`TestStealth_AppImageSmoke`, overridable via `ARGENTUM_BIN` / `ARGENTUM_APPIMAGE`):
 
    ```sh
-   cd argentum/go && go test -v -timeout 360s ./e2e/...
+   cd argentum/go && go test -v -timeout 360s ./...
    ```
 
 ## Related

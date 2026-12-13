@@ -17,6 +17,7 @@ import (
 	"github.com/bruno-gregorio/argentum/argentum/go/internal/cdp"
 	"github.com/bruno-gregorio/argentum/argentum/go/internal/config"
 	"github.com/bruno-gregorio/argentum/argentum/go/internal/detectserver"
+	"github.com/bruno-gregorio/argentum/argentum/go/internal/profile"
 )
 
 func getRepoRoot(t *testing.T) string {
@@ -62,13 +63,14 @@ func resolveAppImageBinary(t *testing.T) string {
 	return matches[len(matches)-1]
 }
 
-func launchBinary(t *testing.T, bin string, env []string, enableAutomation bool, timeout time.Duration) *cdp.Browser {
+func launchBinaryWithArgs(t *testing.T, bin string, env []string, extraArgs []string, enableAutomation bool, timeout time.Duration) *cdp.Browser {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout+15*time.Second)
 	defer cancel()
 
 	browser, err := cdp.Launch(ctx, cdp.LaunchOptions{
 		BinaryPath:       bin,
+		ExtraArgs:        extraArgs,
 		Env:              env,
 		Headless:         true,
 		EnableAutomation: enableAutomation,
@@ -81,6 +83,10 @@ func launchBinary(t *testing.T, bin string, env []string, enableAutomation bool,
 		_ = browser.Close()
 	})
 	return browser
+}
+
+func launchBinary(t *testing.T, bin string, env []string, enableAutomation bool, timeout time.Duration) *cdp.Browser {
+	return launchBinaryWithArgs(t, bin, env, nil, enableAutomation, timeout)
 }
 
 func launchWithConfig(t *testing.T, cfg *config.MaskConfig, enableAutomation bool) *cdp.Browser {
@@ -363,5 +369,29 @@ func TestStealth_AppImageSmoke(t *testing.T) {
 	})
 	t.Run("identity", func(t *testing.T) {
 		runSuite(t, browser, srv.URL+"/sites/identity?"+identityQueryForProfile(cfg), false)
+	})
+
+	t.Run("generated_profile", func(t *testing.T) {
+		genCfg, err := profile.Generate(profile.Options{
+			OS:   "windows",
+			Seed: 133742,
+		})
+		if err != nil {
+			t.Fatalf("profile.Generate: %v", err)
+		}
+		genBrowser := launchBinaryWithArgs(
+			t,
+			appImage,
+			[]string{"APPIMAGE_EXTRACT_AND_RUN=1"},
+			[]string{"--argentum-profile", "--argentum-os=windows", "--argentum-seed=133742"},
+			true,
+			45*time.Second,
+		)
+		t.Run("automation", func(t *testing.T) {
+			runSuite(t, genBrowser, srv.URL+"/sites/automation", true)
+		})
+		t.Run("identity", func(t *testing.T) {
+			runSuite(t, genBrowser, srv.URL+"/sites/identity?"+identityQueryForProfile(genCfg), false)
+		})
 	})
 }
