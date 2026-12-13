@@ -1,0 +1,53 @@
+# Foreground Tabs & Focus Isolation
+
+Argentum keeps every browser tab running at foreground visibility, focus, timer frequency, and renderer priority while preventing browser windows from stealing OS focus from active desktop applications.
+
+## Switches & Isolation
+
+Two independent switches are enabled by default in Argentum builds and can be disabled at runtime without recompiling:
+
+- **Foreground tab behavior (`--all-tabs-foreground`)**: Keeps all tabs visible (`visibilityState === "visible"`), focused (`document.hasFocus()`), unoccluded, unthrottled, and immune to tab discarding/freezing; disable with `--disable-all-tabs-foreground` or `--all-tabs-foreground=0`.
+- **OS focus stealing prevention (`--disable-focus-stealing`)**: Converts window activation requests (`Widget::Show`, `Widget::Activate`, CDP `BringToFront`/`ActivateTarget`, `window.focus()`) into inactive show operations whenever Argentum is not already the active OS application; disable with `--allow-focus-stealing` or `--disable-focus-stealing=0`.
+
+## Patch Layering
+
+All patches live additively under `argentum/patches/foreground-tabs/` and register in `argentum/patches/series` after `stealth/`:
+
+- **Visibility (`0001-all-tabs-visible.patch`)**: Treats every `WebContentsImpl` as visibly captured when `--all-tabs-foreground` is active.
+- **Page focus (`0002-always-focused-pages.patch`)**: Initializes `RenderWidgetHostImpl` with internal focus emulation enabled and blocks page-level `Blur()`, `SetPageFocus(false)`, and `SetActive(false)` transitions.
+- **Occlusion & throttling defaults (`0003-disable-occlusion-and-throttling-defaults.patch`)**: Disables Windows/macOS window occlusion features and embeds `--disable-background-timer-throttling`, `--disable-renderer-backgrounding`, `--disable-backgrounding-occluded-windows`, `--disable-ipc-flooding-protection`, `IntensiveWakeUpThrottling` off, and `ProcessPerSiteUpToMainFrameThreshold` off.
+- **Discard & freezing (`0004-disable-discard-and-freezing.patch`)**: Rejects tab discarding in `DiscardEligibilityPolicy::CanDiscard*` and disables Freezing / Memory Saver / Battery Saver defaults.
+- **OS focus stealing (`0005-prevent-os-focus-stealing.patch`)**: Suppresses OS window activation in Views (`ui/views/widget/widget.cc`) plus X11, Wayland, Windows, and macOS native window bridges when Argentum is inactive.
+
+## Operational Trade-offs
+
+- Background animations and timers continue running across all tabs, increasing CPU, GPU, and RAM consumption with large tab counts; close or recycle finished tabs in the orchestrator.
+- Because `blur` and `visibilitychange` are suppressed, sites that save drafts on blur, pause media, or enforce a single active session per browser may behave as if multiple tabs are simultaneously foregrounded; mute tabs in automation and isolate accounts when needed.
+- Modal dialogs such as `beforeunload` or `alert()` may open behind active desktop apps when OS focus stealing is suppressed; handle them explicitly via CDP `Page.handleJavaScriptDialog`.
+- Keep automation profiles separate from personal browsing data, because clipboard, fullscreen, and permission gates observe pages as visible and focused.
+
+## TDD Verification Workflow
+
+1. **Start the mock detection dev server** to inspect `/sites/foreground-tabs` interactively:
+
+   ```sh
+   cd argentum/go && go run ./cmd/detect-server
+   ```
+
+2. **Run Go unit tests**:
+
+   ```sh
+   cd argentum/go && go test -v ./internal/... ./cmd/...
+   ```
+
+3. **Run the foreground-tabs E2E suite** against `build/src/out/Default/chrome` (or override with `ARGENTUM_BIN`):
+
+   ```sh
+   cd argentum/go && go test -v -run TestForegroundTabs -timeout 120s ./e2e/...
+   ```
+
+## Related
+
+- [Architecture & Layering](architecture.md) — Ownership boundaries for `argentum/` and upstream paths.
+- [Stealth & Fingerprint Masking](stealth.md) — Identity patches, Go launcher, and E2E test server.
+- [Upstream Sync & Rebasing](rebasing.md) — Branch stacking order and squash workflow.
