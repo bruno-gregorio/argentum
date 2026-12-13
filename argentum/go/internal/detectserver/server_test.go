@@ -20,6 +20,7 @@ func TestRoutesAndHeaders(t *testing.T) {
 		"/sites/graphics",
 		"/sites/audio-media",
 		"/sites/network-geo",
+		"/sites/foreground-tabs",
 	}
 	for _, route := range htmlRoutes {
 		resp, err := http.Get(srv.URL + route)
