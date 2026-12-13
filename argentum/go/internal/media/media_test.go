@@ -1,0 +1,121 @@
+package media
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+type mockMediaBackend struct {
+	hasCB bool
+}
+
+func (m *mockMediaBackend) SendCDP(context.Context, string, string, any) (json.RawMessage, error) {
+	return json.RawMessage(`{}`), nil
+}
+func (m *mockMediaBackend) SubscribeCDPEvents(func(string, string, json.RawMessage)) func() {
+	return func() {}
+}
+func (m *mockMediaBackend) HasControlBridge() bool { return m.hasCB }
+func (m *mockMediaBackend) StartNativeVideo(context.Context, map[string]any) (json.RawMessage, error) {
+	return json.RawMessage(`{}`), nil
+}
+func (m *mockMediaBackend) ConfigureNativeVideo(context.Context, map[string]any) error { return nil }
+func (m *mockMediaBackend) StopNativeVideo(context.Context, string) error              { return nil }
+func (m *mockMediaBackend) StartNativeAudio(context.Context, map[string]any) (json.RawMessage, error) {
+	return json.RawMessage(`{}`), nil
+}
+func (m *mockMediaBackend) StopNativeAudio(context.Context, string) error { return nil }
+func (m *mockMediaBackend) NativeCapturerCounts(context.Context) (int, int, error) {
+	return 0, 0, nil
+}
+
+func TestOggOpusFramingAndGoertzel440Hz(t *testing.T) {
+	var buf bytes.Buffer
+	ow := NewOggOpusWriter(&buf, 1234)
+	if err := ow.WriteHeaders(48000, 2); err != nil {
+		t.Fatalf("WriteHeaders: %v", err)
+	}
+	if err := ow.WritePacket([]byte{0xf8, 0xff, 0xfe}, 960, true); err != nil {
+		t.Fatalf("WritePacket: %v", err)
+	}
+	out := buf.Bytes()
+	if !bytes.HasPrefix(out, []byte("OggS")) || !bytes.Contains(out, []byte("OpusHead")) || !bytes.Contains(out, []byte("OpusTags")) {
+		t.Fatalf("invalid Ogg/Opus framing")
+	}
+
+	// Synthesize 440 Hz PCM16 WAV and verify Goertzel peak beats off-frequency 880 Hz.
+	const sr = 48000
+	const n = 4800 // 100ms
+	pcm := make([]byte, n*2)
+	for i := 0; i < n; i++ {
+		v := math.Sin(2.0 * math.Pi * 440.0 * float64(i) / float64(sr))
+		s := int16(v * 20000)
+		binary.LittleEndian.PutUint16(pcm[i*2:i*2+2], uint16(s))
+	}
+	wav := EncodeWAV16(pcm, sr, 1)
+	samples, gotSR := PCM16MonoFromWAV(wav)
+	if gotSR != sr || len(samples) != n {
+		t.Fatalf("unexpected WAV decode sr=%d len=%d", gotSR, len(samples))
+	}
+	mag440 := GoertzelMagnitude(samples, float64(gotSR), 440)
+	mag880 := GoertzelMagnitude(samples, float64(gotSR), 880)
+	if mag440 < 0.5 || mag880 > 0.05 {
+		t.Fatalf("expected strong 440Hz peak (got 440=%.3f, 880=%.3f)", mag440, mag880)
+	}
+}
+
+func TestMediaManagerStrictlyOnDemandAndRoutes(t *testing.T) {
+	mgr := NewManager(&mockMediaBackend{hasCB: false})
+	v, a := mgr.Counts(context.Background())
+	if v != 0 || a != 0 {
+		t.Fatalf("expected 0 active capturers when idle, got v=%d a=%d", v, a)
+	}
+
+	mux := http.NewServeMux()
+	mgr.RegisterRoutes(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	// Route must return 404 when no stream is started (zero always-on capture).
+	resp, err := http.Get(srv.URL + "/streams/video/tab-1/mjpeg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 when stream idle, got %d", resp.StatusCode)
+	}
+
+	st, err := mgr.StartVideo(context.Background(), StartVideoOptions{
+		TabID:      "tab-1",
+		Codec:      "mjpeg",
+		Resolution: "480p",
+		ViewportW:  1280,
+		ViewportH:  720,
+	})
+	if err != nil {
+		t.Fatalf("StartVideo: %v", err)
+	}
+	v, _ = mgr.Counts(context.Background())
+	if v != 1 {
+		t.Fatalf("expected 1 active video capturer, got %d", v)
+	}
+	if _, err := mgr.ConfigureVideo(context.Background(), st.ID, "720p", 0, 0, 20, 0); err != nil {
+		t.Fatalf("ConfigureVideo: %v", err)
+	}
+	if st.MaxWidth != 1280 || st.MaxHeight != 720 {
+		t.Fatalf("expected 1280x720 after configure, got %dx%d", st.MaxWidth, st.MaxHeight)
+	}
+
+	mgr.StopVideo(st.ID)
+	v, a = mgr.Counts(context.Background())
+	if v != 0 || a != 0 {
+		t.Fatalf("expected 0 active capturers after stop, got v=%d a=%d", v, a)
+	}
+}
