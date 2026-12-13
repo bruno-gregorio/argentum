@@ -162,6 +162,9 @@ func TestMCP_NoOpenDebugPort(t *testing.T) {
 	if strings.Contains(cmdline, "--remote-debugging-port") {
 		t.Fatalf("browser cmdline must not contain --remote-debugging-port: %s", cmdline)
 	}
+	if strings.Contains(cmdline, "--remote-debugging-pipe") {
+		t.Fatalf("browser cmdline must not contain --remote-debugging-pipe (uses ARGENTUM_CDP_PIPE): %s", cmdline)
+	}
 
 	// Verify /healthz works on MCP port without DevTools TCP socket.
 	resp, err := http.Get(inst.Discovery.BaseURL + "/healthz")
