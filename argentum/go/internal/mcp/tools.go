@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -109,21 +110,6 @@ func (s *Server) resolveTab(ctx context.Context, ms *mcpSession, args map[string
 		return s.sessions.GetTabForAgent(tabs[0].ID, ms.AgentID, ms.IsAdmin)
 	}
 	return s.sessions.CreateTab(ctx, ms.AgentID, ms.SessionKey, "about:blank")
-}
-
-func fitScaleFactor(vpW, vpH float64, maxW, maxH int) float64 {
-	scale := 1.0
-	if maxW > 0 && vpW > float64(maxW) {
-		if sc := float64(maxW) / vpW; sc < scale {
-			scale = sc
-		}
-	}
-	if maxH > 0 && vpH > float64(maxH) {
-		if sc := float64(maxH) / vpH; sc < scale {
-			scale = sc
-		}
-	}
-	return scale
 }
 
 func (s *Server) tabViewport(ctx context.Context, tab *session.Tab) (float64, float64) {
@@ -991,51 +977,63 @@ func (s *Server) registerNavigationAndInspectionTools() {
 			}
 			maxW, maxH = rw, rh
 		}
-		cdpParams := map[string]any{
-			"format":           format,
-			"optimizeForSpeed": optSpeed,
-		}
-		if format == "jpeg" || format == "webp" {
-			cdpParams["quality"] = quality
-		}
-		if fullPage {
-			cdpParams["captureBeyondViewport"] = true
-		}
-
-		if elRef := argStr(args, "element_ref"); elRef != "" || argStr(args, "selector") != "" {
-			box, _, err := s.resolveElementBox(ctx, tab, elRef, argStr(args, "selector"))
-			if err != nil {
-				return ToolCallResult{}, err
-			}
-			cdpParams["clip"] = map[string]any{
-				"x": box.X, "y": box.Y, "width": max(1.0, box.Width), "height": max(1.0, box.Height), "scale": 1,
-			}
-		} else if clipMap, ok := args["clip"].(map[string]any); ok {
-			cx, _ := argFloat(clipMap, "x")
-			cy, _ := argFloat(clipMap, "y")
-			cw, _ := argFloat(clipMap, "width")
-			ch, _ := argFloat(clipMap, "height")
-			scale, okS := argFloat(clipMap, "scale")
-			if !okS || scale <= 0 {
-				scale = 1
-			}
-			unit := argStr(clipMap, "coord_unit")
-			if strings.EqualFold(unit, "percent") || unit == "%" || strings.EqualFold(unit, "pct") {
-				cx = (cx / 100.0) * vpW
-				cy = (cy / 100.0) * vpH
-				cw = (cw / 100.0) * vpW
-				ch = (ch / 100.0) * vpH
-			}
-			cdpParams["clip"] = map[string]any{"x": cx, "y": cy, "width": cw, "height": ch, "scale": scale}
-		} else if maxW > 0 || maxH > 0 {
-			// Apply scale directly in Page.captureScreenshot clip across all formats (webp/png/jpeg).
-			if scale := fitScaleFactor(vpW, vpH, maxW, maxH); scale < 1.0 {
-				cdpParams["clip"] = map[string]any{"x": 0, "y": 0, "width": vpW, "height": vpH, "scale": scale}
-			}
-		}
+		elRef := argStr(args, "element_ref")
+		sel := argStr(args, "selector")
+		clipMap, hasClipMap := args["clip"].(map[string]any)
+		hasExplicitClip := elRef != "" || sel != "" || hasClipMap
 
 		var imgBytes []byte
-		if s.browser != nil {
+		var outW, outH int
+		usedControlBridge := false
+
+		// Capture native surface without touching viewport geometry first, then downscale the image.
+		if !fullPage && !hasExplicitClip && s.ctrl != nil && s.ctrl.Available() {
+			if cbBytes, cw, ch, cbErr := s.ctrl.CaptureScreenshot(ctx, tab.TargetID, format, quality, maxW, maxH, optSpeed); cbErr == nil && len(cbBytes) > 0 {
+				imgBytes = cbBytes
+				outW = cw
+				outH = ch
+				usedControlBridge = true
+			}
+		}
+
+		if !usedControlBridge && s.browser != nil {
+			cdpParams := map[string]any{
+				"format":           format,
+				"optimizeForSpeed": optSpeed,
+			}
+			if format == "jpeg" || format == "webp" {
+				cdpParams["quality"] = quality
+			}
+			if fullPage {
+				cdpParams["captureBeyondViewport"] = true
+			}
+			if elRef != "" || sel != "" {
+				box, _, err := s.resolveElementBox(ctx, tab, elRef, sel)
+				if err != nil {
+					return ToolCallResult{}, err
+				}
+				cdpParams["clip"] = map[string]any{
+					"x": box.X, "y": box.Y, "width": max(1.0, box.Width), "height": max(1.0, box.Height), "scale": 1,
+				}
+			} else if hasClipMap {
+				cx, _ := argFloat(clipMap, "x")
+				cy, _ := argFloat(clipMap, "y")
+				cw, _ := argFloat(clipMap, "width")
+				ch, _ := argFloat(clipMap, "height")
+				scale, okS := argFloat(clipMap, "scale")
+				if !okS || scale <= 0 {
+					scale = 1
+				}
+				unit := argStr(clipMap, "coord_unit")
+				if strings.EqualFold(unit, "percent") || unit == "%" || strings.EqualFold(unit, "pct") {
+					cx = (cx / 100.0) * vpW
+					cy = (cy / 100.0) * vpH
+					cw = (cw / 100.0) * vpW
+					ch = (ch / 100.0) * vpH
+				}
+				cdpParams["clip"] = map[string]any{"x": cx, "y": cy, "width": cw, "height": ch, "scale": scale}
+			}
+
 			raw, err := s.browser.Send(ctx, tab.SessionID, "Page.captureScreenshot", cdpParams)
 			if err != nil {
 				return ToolCallResult{}, fmt.Errorf("Page.captureScreenshot: %w", err)
@@ -1050,9 +1048,9 @@ func (s *Server) registerNavigationAndInspectionTools() {
 			if err != nil {
 				return ToolCallResult{}, err
 			}
+			imgBytes, outW, outH, _ = media.DownscaleImageIfNeeded(imgBytes, format, maxW, maxH, quality)
 		}
 
-		imgBytes, outW, outH, _ := media.DownscaleImageIfNeeded(imgBytes, format, maxW, maxH, quality)
 		meta := map[string]any{
 			"tab_id":            tab.ID,
 			"format":            format,
@@ -1304,21 +1302,24 @@ func (s *Server) registerInputTools() {
 		return jsonResult(map[string]any{"ok": true}), nil
 	})
 
-	s.addTool("", "drag_and_drop", "Perform interpolated pointer drag, HTML5 DataTransfer drag-and-drop, or local file drop.", map[string]any{
+	s.addTool("", "drag_and_drop", "Perform speed-controlled interpolated pointer drag, HTML5 DataTransfer drag-and-drop, or local file drop.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"tab_id":      map[string]any{"type": "string"},
-			"start_x":     map[string]any{"type": "number"},
-			"start_y":     map[string]any{"type": "number"},
-			"end_x":       map[string]any{"type": "number"},
-			"end_y":       map[string]any{"type": "number"},
-			"start_ref":   map[string]any{"type": "string"},
-			"end_ref":     map[string]any{"type": "string"},
-			"coord_unit":  map[string]any{"type": "string"},
-			"mode":        map[string]any{"type": "string"},
-			"steps":       map[string]any{"type": "integer"},
-			"duration_ms": map[string]any{"type": "integer"},
-			"files":       map[string]any{"type": "array"},
+			"tab_id":           map[string]any{"type": "string"},
+			"start_x":          map[string]any{"type": "number"},
+			"start_y":          map[string]any{"type": "number"},
+			"end_x":            map[string]any{"type": "number"},
+			"end_y":            map[string]any{"type": "number"},
+			"start_ref":        map[string]any{"type": "string"},
+			"end_ref":          map[string]any{"type": "string"},
+			"coord_unit":       map[string]any{"type": "string"},
+			"mode":             map[string]any{"type": "string"},
+			"speed":            map[string]any{"description": "Drag speed preset (slow, normal, fast, instant) or numeric px/s."},
+			"speed_px_per_sec": map[string]any{"type": "number"},
+			"step_delay_ms":    map[string]any{"type": "integer"},
+			"steps":            map[string]any{"type": "integer"},
+			"duration_ms":      map[string]any{"type": "integer"},
+			"files":            map[string]any{"type": "array"},
 		},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tab, err := s.resolveTab(ctx, ms, args)
@@ -1369,19 +1370,51 @@ func (s *Server) registerInputTools() {
 		}
 		steps, _ := argInt(args, "steps")
 		dur, _ := argInt(args, "duration_ms")
+		stepDelayMs, _ := argInt(args, "step_delay_ms")
+		speedPx, _ := argFloat(args, "speed_px_per_sec")
+		var speedName string
+		if rawSpeed, ok := args["speed"]; ok && rawSpeed != nil {
+			sp, inst, serr := input.ParseDragSpeed(rawSpeed)
+			if serr != nil {
+				return ToolCallResult{}, serr
+			}
+			if inst {
+				speedName = "instant"
+			} else if speedPx == 0 && sp > 0 {
+				speedPx = sp
+			}
+		}
+		dragOpts := input.DragOptions{
+			StartX: sx, StartY: sy, EndX: ex, EndY: ey,
+			Mode: argStr(args, "mode"), Steps: steps, DurationMs: dur,
+			Speed: speedName, SpeedPxPerSec: speedPx, StepDelayMs: stepDelayMs, Files: files,
+		}
+		dist := math.Hypot(ex-sx, ey-sy)
+		resSteps, resDur, _, err := input.ResolveDragTiming(dist, dragOpts)
+		if err != nil {
+			return ToolCallResult{}, err
+		}
 		var usedMode string
 		err = s.sessions.WithTabLock(tab.ID, ms.AgentID, ms.IsAdmin, func(t *session.Tab) error {
 			var derr error
-			usedMode, derr = s.input.DragAndDrop(ctx, input.TabRef{TabID: t.ID, TargetID: t.TargetID, CDPSessionID: t.SessionID}, input.DragOptions{
-				StartX: sx, StartY: sy, EndX: ex, EndY: ey,
-				Mode: argStr(args, "mode"), Steps: steps, DurationMs: dur, Files: files,
-			})
+			usedMode, derr = s.input.DragAndDrop(ctx, input.TabRef{TabID: t.ID, TargetID: t.TargetID, CDPSessionID: t.SessionID}, dragOpts)
 			return derr
 		})
 		if err != nil {
 			return ToolCallResult{}, err
 		}
-		return jsonResult(map[string]any{"tab_id": tab.ID, "mode": usedMode}), nil
+		effSpeed := 0.0
+		if resDur > 0 {
+			effSpeed = math.Round((dist*1000.0/float64(resDur))*10) / 10
+		}
+		return jsonResult(map[string]any{
+			"tab_id":           tab.ID,
+			"mode":             usedMode,
+			"distance_px":      math.Round(dist*10) / 10,
+			"steps":            resSteps,
+			"duration_ms":      resDur,
+			"speed_px_per_sec": effSpeed,
+		}), nil
 	})
 
 	// input-advanced group
@@ -2141,16 +2174,21 @@ func (s *Server) registerMediaTools() {
 		blocks := make([]ContentBlock, 0, count+1)
 		var outW, outH int
 		for i := 0; i < count; i++ {
-			if s.browser != nil {
+			var b []byte
+			usedCB := false
+			if s.ctrl != nil && s.ctrl.Available() {
+				if cbBytes, cw, ch, cbErr := s.ctrl.CaptureScreenshot(ctx, tab.TargetID, format, 75, maxW, maxH, true); cbErr == nil && len(cbBytes) > 0 {
+					b = cbBytes
+					outW = cw
+					outH = ch
+					usedCB = true
+				}
+			}
+			if !usedCB && s.browser != nil {
 				shotParams := map[string]any{
 					"format":           format,
 					"quality":          75,
 					"optimizeForSpeed": true,
-				}
-				if maxW > 0 || maxH > 0 {
-					if scale := fitScaleFactor(vpW, vpH, maxW, maxH); scale < 1.0 {
-						shotParams["clip"] = map[string]any{"x": 0, "y": 0, "width": vpW, "height": vpH, "scale": scale}
-					}
 				}
 				raw, err := s.browser.Send(ctx, tab.SessionID, "Page.captureScreenshot", shotParams)
 				if err != nil {
@@ -2160,8 +2198,10 @@ func (s *Server) registerMediaTools() {
 					Data string `json:"data"`
 				}
 				_ = json.Unmarshal(raw, &res)
-				b, _ := base64.StdEncoding.DecodeString(res.Data)
+				b, _ = base64.StdEncoding.DecodeString(res.Data)
 				b, outW, outH, _ = media.DownscaleImageIfNeeded(b, format, maxW, maxH, 75)
+			}
+			if len(b) > 0 {
 				blocks = append(blocks, ContentBlock{
 					Type:     "image",
 					Data:     base64.StdEncoding.EncodeToString(b),

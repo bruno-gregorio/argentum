@@ -121,7 +121,7 @@ func TestServerHTTPAndStdioProxyAndCapGating(t *testing.T) {
 	_ = prOut.Close()
 }
 
-func TestScreenshotResolutionValidationAndFitScale(t *testing.T) {
+func TestScreenshotResolutionValidation(t *testing.T) {
 	srv := NewServer(ServerConfig{Capabilities: []string{"core"}})
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
@@ -140,11 +140,5 @@ func TestScreenshotResolutionValidationAndFitScale(t *testing.T) {
 	}
 	if _, err := c.CallTool(ctx, "screenshot", map[string]any{"resolution": "bogus-res"}); err == nil {
 		t.Fatal("expected unsupported resolution preset to fail")
-	}
-	if got := fitScaleFactor(1920, 1080, 1280, 720); got < 0.66 || got > 0.67 {
-		t.Fatalf("fitScaleFactor(1920x1080 -> 1280x720) = %v", got)
-	}
-	if got := fitScaleFactor(800, 600, 1280, 720); got != 1.0 {
-		t.Fatalf("fitScaleFactor(smaller than bounds) = %v, want 1.0", got)
 	}
 }

@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -127,16 +129,59 @@ func DownscaleImageIfNeeded(data []byte, format string, maxW, maxH, quality int)
 			scale = s
 		}
 	}
-	dstW := max(1, int(float64(w)*scale))
-	dstH := max(1, int(float64(h)*scale))
+	dstW := max(1, int(math.Round(float64(w)*scale)))
+	dstH := max(1, int(math.Round(float64(h)*scale)))
+
+	srcBounds := img.Bounds()
+	srcRGBA, ok := img.(*image.RGBA)
+	if !ok {
+		converted := image.NewRGBA(image.Rect(0, 0, w, h))
+		draw.Draw(converted, converted.Bounds(), img, srcBounds.Min, draw.Src)
+		srcRGBA = converted
+		srcBounds = srcRGBA.Bounds()
+	}
 
 	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
-	srcBounds := img.Bounds()
+	xRatio := float64(w) / float64(dstW)
+	yRatio := float64(h) / float64(dstH)
 	for y := 0; y < dstH; y++ {
-		sy := srcBounds.Min.Y + y*h/dstH
+		fy := (float64(y)+0.5)*yRatio - 0.5
+		if fy < 0 {
+			fy = 0
+		}
+		y0 := int(fy)
+		y1 := min(y0+1, h-1)
+		wy := fy - float64(y0)
+		wy0 := 1.0 - wy
+		row0 := srcRGBA.PixOffset(srcBounds.Min.X, srcBounds.Min.Y+y0)
+		row1 := srcRGBA.PixOffset(srcBounds.Min.X, srcBounds.Min.Y+y1)
+		dstRow := y * dst.Stride
+
 		for x := 0; x < dstW; x++ {
-			sx := srcBounds.Min.X + x*w/dstW
-			dst.Set(x, y, img.At(sx, sy))
+			fx := (float64(x)+0.5)*xRatio - 0.5
+			if fx < 0 {
+				fx = 0
+			}
+			x0 := int(fx)
+			x1 := min(x0+1, w-1)
+			wx := fx - float64(x0)
+			wx0 := 1.0 - wx
+
+			p00 := row0 + x0*4
+			p10 := row0 + x1*4
+			p01 := row1 + x0*4
+			p11 := row1 + x1*4
+
+			w00 := wx0 * wy0
+			w10 := wx * wy0
+			w01 := wx0 * wy
+			w11 := wx * wy
+
+			di := dstRow + x*4
+			dst.Pix[di+0] = uint8(float64(srcRGBA.Pix[p00+0])*w00 + float64(srcRGBA.Pix[p10+0])*w10 + float64(srcRGBA.Pix[p01+0])*w01 + float64(srcRGBA.Pix[p11+0])*w11 + 0.5)
+			dst.Pix[di+1] = uint8(float64(srcRGBA.Pix[p00+1])*w00 + float64(srcRGBA.Pix[p10+1])*w10 + float64(srcRGBA.Pix[p01+1])*w01 + float64(srcRGBA.Pix[p11+1])*w11 + 0.5)
+			dst.Pix[di+2] = uint8(float64(srcRGBA.Pix[p00+2])*w00 + float64(srcRGBA.Pix[p10+2])*w10 + float64(srcRGBA.Pix[p01+2])*w01 + float64(srcRGBA.Pix[p11+2])*w11 + 0.5)
+			dst.Pix[di+3] = uint8(float64(srcRGBA.Pix[p00+3])*w00 + float64(srcRGBA.Pix[p10+3])*w10 + float64(srcRGBA.Pix[p01+3])*w01 + float64(srcRGBA.Pix[p11+3])*w11 + 0.5)
 		}
 	}
 

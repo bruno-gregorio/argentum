@@ -448,26 +448,179 @@ func (e *Engine) MouseWheel(ctx context.Context, tab TabRef, x, y, deltaX, delta
 	return nil
 }
 
-// DragOptions configures DragAndDrop behavior.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// ParseDragSpeed parses a speed preset ("slow", "normal"/"medium", "fast", "instant")
+// or numeric pixels-per-second value into px/s and an instant flag.
+func ParseDragSpeed(raw any) (pxPerSec float64, instant bool, err error) {
+	if raw == nil {
+		return 0, false, nil
+	}
+	switch v := raw.(type) {
+	case string:
+		s := strings.ToLower(strings.TrimSpace(v))
+		switch s {
+		case "":
+			return 0, false, nil
+		case "slow":
+			return 250, false, nil
+		case "normal", "medium":
+			return 600, false, nil
+		case "fast":
+			return 1400, false, nil
+		case "instant":
+			return 0, true, nil
+		default:
+			return 0, false, fmt.Errorf("unsupported drag speed %q (expected slow, normal, fast, instant, or positive px/s)", v)
+		}
+	case float64:
+		if v < 0 {
+			return 0, false, fmt.Errorf("drag speed must be >= 0, got %v", v)
+		}
+		return v, false, nil
+	case float32:
+		if v < 0 {
+			return 0, false, fmt.Errorf("drag speed must be >= 0, got %v", v)
+		}
+		return float64(v), false, nil
+	case int:
+		if v < 0 {
+			return 0, false, fmt.Errorf("drag speed must be >= 0, got %d", v)
+		}
+		return float64(v), false, nil
+	case int64:
+		if v < 0 {
+			return 0, false, fmt.Errorf("drag speed must be >= 0, got %d", v)
+		}
+		return float64(v), false, nil
+	case json.Number:
+		f, nerr := v.Float64()
+		if nerr != nil {
+			return 0, false, fmt.Errorf("invalid drag speed %v: %w", raw, nerr)
+		}
+		if f < 0 {
+			return 0, false, fmt.Errorf("drag speed must be >= 0, got %v", f)
+		}
+		return f, false, nil
+	default:
+		return 0, false, fmt.Errorf("unsupported drag speed type %T", raw)
+	}
+}
+
+// DragOptions configures DragAndDrop behavior and timing.
 type DragOptions struct {
-	StartX     float64
-	StartY     float64
-	EndX       float64
-	EndY       float64
-	Mode       string // "auto" | "pointer" | "html5"
-	Steps      int
-	DurationMs int
-	Files      []string
+	StartX        float64
+	StartY        float64
+	EndX          float64
+	EndY          float64
+	Mode          string // "auto" | "pointer" | "html5"
+	Steps         int
+	DurationMs    int
+	Speed         string  // "slow" | "normal" | "medium" | "fast" | "instant"
+	SpeedPxPerSec float64 // numeric speed override in pixels per second
+	StepDelayMs   int     // explicit per-step delay in milliseconds
+	Files         []string
+}
+
+// ResolveDragTiming computes smooth, distance-aware step count, duration, and per-step delay.
+func ResolveDragTiming(distancePx float64, opts DragOptions) (steps int, durationMs int, stepDelay time.Duration, err error) {
+	if opts.SpeedPxPerSec < 0 {
+		return 0, 0, 0, fmt.Errorf("speed_px_per_sec must be >= 0, got %v", opts.SpeedPxPerSec)
+	}
+	if opts.StepDelayMs < 0 {
+		return 0, 0, 0, fmt.Errorf("step_delay_ms must be >= 0, got %d", opts.StepDelayMs)
+	}
+
+	pxPerSec := opts.SpeedPxPerSec
+	instant := false
+	if opts.Speed != "" {
+		sp, inst, perr := ParseDragSpeed(opts.Speed)
+		if perr != nil {
+			return 0, 0, 0, perr
+		}
+		instant = inst
+		if pxPerSec == 0 && sp > 0 {
+			pxPerSec = sp
+		}
+	}
+
+	if instant {
+		steps = max(opts.Steps, 2)
+		return steps, 0, 0, nil
+	}
+
+	steps = opts.Steps
+	switch {
+	case pxPerSec > 0:
+		if distancePx > 0 {
+			durationMs = clampInt(int(math.Round((distancePx/pxPerSec)*1000.0)), 40, 30000)
+		} else {
+			durationMs = 40
+		}
+	case opts.StepDelayMs > 0 && opts.DurationMs <= 0:
+		if steps <= 0 {
+			steps = clampInt(int(math.Ceil(distancePx/16.0)), 8, 120)
+		}
+		durationMs = steps * opts.StepDelayMs
+	case opts.DurationMs > 0:
+		durationMs = opts.DurationMs
+	default:
+		durationMs = 150
+		if distancePx > 0 {
+			if d := int(math.Round((distancePx / 600.0) * 1000.0)); d > durationMs {
+				durationMs = clampInt(d, 150, 30000)
+			}
+		}
+	}
+
+	if steps <= 0 {
+		if durationMs > 0 {
+			byTime := int(math.Ceil(float64(durationMs) / 16.0))
+			byDist := int(math.Ceil(distancePx / 16.0))
+			steps = clampInt(max(byTime, byDist), 8, 120)
+		} else {
+			steps = 2
+		}
+	}
+
+	if opts.StepDelayMs > 0 {
+		stepDelay = time.Duration(opts.StepDelayMs) * time.Millisecond
+	} else if durationMs > 0 && steps > 0 {
+		stepDelay = time.Duration(durationMs) * time.Millisecond / time.Duration(steps)
+	}
+	return steps, durationMs, stepDelay, nil
 }
 
 // DragAndDrop executes either pointer drag, HTML5 DnD (via Input.setInterceptDrags + dispatchDragEvent), or local file drop.
 func (e *Engine) DragAndDrop(ctx context.Context, tab TabRef, opts DragOptions) (string, error) {
-	if opts.Steps <= 0 {
-		opts.Steps = 12
+	dist := math.Hypot(opts.EndX-opts.StartX, opts.EndY-opts.StartY)
+	steps, durationMs, stepDelay, err := ResolveDragTiming(dist, opts)
+	if err != nil {
+		return "", err
 	}
-	if opts.DurationMs <= 0 {
-		opts.DurationMs = 150
-	}
+	opts.Steps = steps
+	opts.DurationMs = durationMs
+
 	mode := strings.ToLower(strings.TrimSpace(opts.Mode))
 	if mode == "" {
 		mode = "auto"
@@ -480,14 +633,14 @@ func (e *Engine) DragAndDrop(ctx context.Context, tab TabRef, opts DragOptions) 
 			"files":              opts.Files,
 			"dragOperationsMask": 1, // copy
 		}
-		if err := e.dispatchHTML5DropSequence(ctx, tab.CDPSessionID, opts.StartX, opts.StartY, opts.EndX, opts.EndY, opts.Steps, opts.DurationMs, dragData); err != nil {
+		if err := e.dispatchHTML5DropSequence(ctx, tab.CDPSessionID, opts.StartX, opts.StartY, opts.EndX, opts.EndY, opts.Steps, stepDelay, dragData); err != nil {
 			return "", err
 		}
 		return "files", nil
 	}
 
 	if mode == "pointer" {
-		if err := e.pointerDrag(ctx, tab, opts); err != nil {
+		if err := e.pointerDrag(ctx, tab, opts, stepDelay); err != nil {
 			return "", err
 		}
 		return "pointer", nil
@@ -505,7 +658,7 @@ func (e *Engine) DragAndDrop(ctx context.Context, tab TabRef, opts DragOptions) 
 	})
 	defer unsub()
 
-	_, err := e.disp.SendCDP(ctx, tab.CDPSessionID, "Input.setInterceptDrags", map[string]any{"enabled": true})
+	_, err = e.disp.SendCDP(ctx, tab.CDPSessionID, "Input.setInterceptDrags", map[string]any{"enabled": true})
 	if err == nil {
 		defer func() {
 			_, _ = e.disp.SendCDP(context.Background(), tab.CDPSessionID, "Input.setInterceptDrags", map[string]any{"enabled": false})
@@ -518,8 +671,13 @@ func (e *Engine) DragAndDrop(ctx context.Context, tab TabRef, opts DragOptions) 
 	if err := e.MouseDown(ctx, tab, ButtonLeft, false, 0, 0, 1); err != nil {
 		return "", err
 	}
+	if opts.DurationMs >= 100 {
+		if err := sleepCtx(ctx, 15*time.Millisecond); err != nil {
+			_ = e.MouseUp(context.Background(), tab, ButtonLeft, false, 0, 0, 1)
+			return "", err
+		}
+	}
 
-	stepDelay := time.Duration(opts.DurationMs) * time.Millisecond / time.Duration(opts.Steps)
 	for i := 1; i <= opts.Steps; i++ {
 		select {
 		case raw := <-interceptedCh:
@@ -535,7 +693,7 @@ func (e *Engine) DragAndDrop(ctx context.Context, tab TabRef, opts DragOptions) 
 			if err := json.Unmarshal(raw, &payload); err != nil || len(payload.Data) == 0 {
 				return "", errors.New("invalid Input.dragIntercepted payload")
 			}
-			if err := e.dispatchHTML5DropSequence(ctx, tab.CDPSessionID, opts.StartX, opts.StartY, opts.EndX, opts.EndY, opts.Steps, opts.DurationMs, payload.Data); err != nil {
+			if err := e.dispatchHTML5DropSequence(ctx, tab.CDPSessionID, opts.StartX, opts.StartY, opts.EndX, opts.EndY, opts.Steps, stepDelay, payload.Data); err != nil {
 				return "", err
 			}
 			return "html5", nil
@@ -550,11 +708,9 @@ func (e *Engine) DragAndDrop(ctx context.Context, tab TabRef, opts DragOptions) 
 			return "", err
 		}
 		if stepDelay > 0 && i < opts.Steps {
-			select {
-			case <-ctx.Done():
+			if err := sleepCtx(ctx, stepDelay); err != nil {
 				_ = e.MouseUp(context.Background(), tab, ButtonLeft, false, 0, 0, 1)
-				return "", ctx.Err()
-			case <-time.After(stepDelay):
+				return "", err
 			}
 		}
 	}
@@ -571,7 +727,7 @@ func (e *Engine) DragAndDrop(ctx context.Context, tab TabRef, opts DragOptions) 
 				Data json.RawMessage `json:"data"`
 			}
 			if json.Unmarshal(raw, &payload) == nil && len(payload.Data) > 0 {
-				if err := e.dispatchHTML5DropSequence(ctx, tab.CDPSessionID, opts.StartX, opts.StartY, opts.EndX, opts.EndY, opts.Steps, opts.DurationMs, payload.Data); err != nil {
+				if err := e.dispatchHTML5DropSequence(ctx, tab.CDPSessionID, opts.StartX, opts.StartY, opts.EndX, opts.EndY, opts.Steps, stepDelay, payload.Data); err != nil {
 					return "", err
 				}
 				return "html5", nil
@@ -582,27 +738,56 @@ func (e *Engine) DragAndDrop(ctx context.Context, tab TabRef, opts DragOptions) 
 		return "", errors.New("html5 drag requested but target did not start a draggable HTML5 drag")
 	}
 
+	if opts.DurationMs >= 100 {
+		if err := sleepCtx(ctx, 15*time.Millisecond); err != nil {
+			_ = e.MouseUp(context.Background(), tab, ButtonLeft, false, 0, 0, 1)
+			return "", err
+		}
+	}
 	if err := e.MouseUp(ctx, tab, ButtonLeft, false, 0, 0, 1); err != nil {
 		return "", err
 	}
 	return "pointer", nil
 }
 
-func (e *Engine) pointerDrag(ctx context.Context, tab TabRef, opts DragOptions) error {
+func (e *Engine) pointerDrag(ctx context.Context, tab TabRef, opts DragOptions, stepDelay time.Duration) error {
 	if err := e.MouseMove(ctx, tab, opts.StartX, opts.StartY, 1, 0); err != nil {
 		return err
 	}
 	if err := e.MouseDown(ctx, tab, ButtonLeft, false, 0, 0, 1); err != nil {
 		return err
 	}
-	if err := e.MouseMove(ctx, tab, opts.EndX, opts.EndY, opts.Steps, opts.DurationMs); err != nil {
-		_ = e.MouseUp(context.Background(), tab, ButtonLeft, false, 0, 0, 1)
-		return err
+	if opts.DurationMs >= 100 {
+		if err := sleepCtx(ctx, 15*time.Millisecond); err != nil {
+			_ = e.MouseUp(context.Background(), tab, ButtonLeft, false, 0, 0, 1)
+			return err
+		}
+	}
+	for i := 1; i <= opts.Steps; i++ {
+		t := float64(i) / float64(opts.Steps)
+		nx := opts.StartX + (opts.EndX-opts.StartX)*t
+		ny := opts.StartY + (opts.EndY-opts.StartY)*t
+		if err := e.MouseMove(ctx, tab, nx, ny, 1, 0); err != nil {
+			_ = e.MouseUp(context.Background(), tab, ButtonLeft, false, 0, 0, 1)
+			return err
+		}
+		if stepDelay > 0 && i < opts.Steps {
+			if err := sleepCtx(ctx, stepDelay); err != nil {
+				_ = e.MouseUp(context.Background(), tab, ButtonLeft, false, 0, 0, 1)
+				return err
+			}
+		}
+	}
+	if opts.DurationMs >= 100 {
+		if err := sleepCtx(ctx, 15*time.Millisecond); err != nil {
+			_ = e.MouseUp(context.Background(), tab, ButtonLeft, false, 0, 0, 1)
+			return err
+		}
 	}
 	return e.MouseUp(ctx, tab, ButtonLeft, false, 0, 0, 1)
 }
 
-func (e *Engine) dispatchHTML5DropSequence(ctx context.Context, cdpSessionID string, startX, startY, endX, endY float64, steps, durationMs int, data any) error {
+func (e *Engine) dispatchHTML5DropSequence(ctx context.Context, cdpSessionID string, startX, startY, endX, endY float64, steps int, stepDelay time.Duration, data any) error {
 	if _, err := e.disp.SendCDP(ctx, cdpSessionID, "Input.dispatchDragEvent", map[string]any{
 		"type": "dragEnter",
 		"x":    endX,
@@ -615,7 +800,6 @@ func (e *Engine) dispatchHTML5DropSequence(ctx context.Context, cdpSessionID str
 	if steps < 2 {
 		steps = 2
 	}
-	stepDelay := time.Duration(durationMs) * time.Millisecond / time.Duration(steps)
 	for i := 1; i <= steps; i++ {
 		t := float64(i) / float64(steps)
 		nx := startX + (endX-startX)*t
@@ -629,10 +813,8 @@ func (e *Engine) dispatchHTML5DropSequence(ctx context.Context, cdpSessionID str
 			return fmt.Errorf("dragOver: %w", err)
 		}
 		if stepDelay > 0 && i < steps {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(stepDelay):
+			if err := sleepCtx(ctx, stepDelay); err != nil {
+				return err
 			}
 		}
 	}
@@ -804,8 +986,11 @@ type SequenceStep struct {
 	CoordUnit  string   `json:"coord_unit,omitempty"`
 	Button     string   `json:"button,omitempty"`
 	ClickCount int      `json:"click_count,omitempty"`
-	Steps      int      `json:"steps,omitempty"`
-	DurationMs int      `json:"duration_ms,omitempty"`
+	Steps         int      `json:"steps,omitempty"`
+	DurationMs    int      `json:"duration_ms,omitempty"`
+	Speed         any      `json:"speed,omitempty"`
+	SpeedPxPerSec float64  `json:"speed_px_per_sec,omitempty"`
+	StepDelayMs   int      `json:"step_delay_ms,omitempty"`
 }
 
 // ExecuteSequence runs a timeline of key/mouse steps cleanly inside Go, releasing any keys pressed by the sequence on error.
@@ -897,15 +1082,32 @@ func (e *Engine) ExecuteSequence(ctx context.Context, tab TabRef, steps []Sequen
 				err = rerr
 				break
 			}
+			speedPx := step.SpeedPxPerSec
+			var speedName string
+			if step.Speed != nil {
+				sp, inst, serr := ParseDragSpeed(step.Speed)
+				if serr != nil {
+					err = serr
+					break
+				}
+				if inst {
+					speedName = "instant"
+				} else if speedPx == 0 && sp > 0 {
+					speedPx = sp
+				}
+			}
 			_, err = e.DragAndDrop(ctx, tab, DragOptions{
-				Mode:       step.Mode,
-				StartX:     sx,
-				StartY:     sy,
-				EndX:       ex,
-				EndY:       ey,
-				Steps:      step.Steps,
-				DurationMs: step.DurationMs,
-				Files:      step.Files,
+				Mode:          step.Mode,
+				StartX:        sx,
+				StartY:        sy,
+				EndX:          ex,
+				EndY:          ey,
+				Steps:         step.Steps,
+				DurationMs:    step.DurationMs,
+				Speed:         speedName,
+				SpeedPxPerSec: speedPx,
+				StepDelayMs:   step.StepDelayMs,
+				Files:         step.Files,
 			})
 		case "mouse_move_relative":
 			err = e.MouseMoveRelative(ctx, tab, step.DX, step.DY, step.Steps, step.DurationMs)
