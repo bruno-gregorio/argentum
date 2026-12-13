@@ -3,6 +3,7 @@ package cdp
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -332,9 +333,21 @@ func (b *Browser) GrantPermissions(ctx context.Context, origin string, permissio
 // NewPage creates and attaches to a new browser page target.
 // When enableRuntime is true, Runtime.enable is sent (matching Playwright/Puppeteer behavior).
 func (b *Browser) NewPage(ctx context.Context, enableRuntime bool) (*Page, error) {
-	rawTarget, err := b.Send(ctx, "", "Target.createTarget", map[string]any{
+	return b.createAndAttachPage(ctx, map[string]any{
 		"url": "about:blank",
-	})
+	}, enableRuntime)
+}
+
+// NewPageInNewWindow creates and attaches to a new browser page target in a separate window.
+func (b *Browser) NewPageInNewWindow(ctx context.Context, enableRuntime bool) (*Page, error) {
+	return b.createAndAttachPage(ctx, map[string]any{
+		"url":       "about:blank",
+		"newWindow": true,
+	}, enableRuntime)
+}
+
+func (b *Browser) createAndAttachPage(ctx context.Context, createParams map[string]any, enableRuntime bool) (*Page, error) {
+	rawTarget, err := b.Send(ctx, "", "Target.createTarget", createParams)
 	if err != nil {
 		return nil, fmt.Errorf("Target.createTarget: %w", err)
 	}
@@ -375,6 +388,102 @@ func (b *Browser) NewPage(ctx context.Context, enableRuntime bool) (*Page, error
 	}
 
 	return p, nil
+}
+
+// ActivateTarget activates the specified targetId at the browser level.
+func (b *Browser) ActivateTarget(ctx context.Context, targetID string) error {
+	_, err := b.Send(ctx, "", "Target.activateTarget", map[string]any{
+		"targetId": targetID,
+	})
+	return err
+}
+
+// TargetID returns the CDP target ID associated with the page.
+func (p *Page) TargetID() string {
+	return p.targetID
+}
+
+// SessionID returns the flattened CDP session ID associated with the page.
+func (p *Page) SessionID() string {
+	return p.sessionID
+}
+
+// Evaluate runs a JavaScript expression (awaiting Promises) and returns its serialized JSON value.
+func (p *Page) Evaluate(ctx context.Context, expr string) (json.RawMessage, error) {
+	raw, err := p.browser.Send(ctx, p.sessionID, "Runtime.evaluate", map[string]any{
+		"expression":    expr,
+		"awaitPromise":  true,
+		"returnByValue": true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var evalRes struct {
+		Result struct {
+			Type  string          `json:"type"`
+			Value json.RawMessage `json:"value"`
+		} `json:"result"`
+		ExceptionDetails any `json:"exceptionDetails"`
+	}
+	if err := json.Unmarshal(raw, &evalRes); err != nil {
+		return nil, fmt.Errorf("decode Runtime.evaluate response: %w", err)
+	}
+	if evalRes.ExceptionDetails != nil {
+		b, _ := json.Marshal(evalRes.ExceptionDetails)
+		return nil, fmt.Errorf("js exception: %s", string(b))
+	}
+	return evalRes.Result.Value, nil
+}
+
+// BringToFront calls CDP Page.bringToFront on the page.
+func (p *Page) BringToFront(ctx context.Context) error {
+	_, err := p.browser.Send(ctx, p.sessionID, "Page.bringToFront", nil)
+	return err
+}
+
+// CaptureScreenshot captures a PNG screenshot of the page via CDP Page.captureScreenshot.
+func (p *Page) CaptureScreenshot(ctx context.Context) ([]byte, error) {
+	raw, err := p.browser.Send(ctx, p.sessionID, "Page.captureScreenshot", map[string]any{
+		"format": "png",
+	})
+	if err != nil {
+		return nil, err
+	}
+	var res struct {
+		Data string `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return nil, fmt.Errorf("decode Page.captureScreenshot response: %w", err)
+	}
+	if res.Data == "" {
+		return nil, errors.New("empty screenshot data")
+	}
+	return base64.StdEncoding.DecodeString(res.Data)
+}
+
+// DispatchClick dispatches a left mouse click at viewport coordinates (x, y).
+func (p *Page) DispatchClick(ctx context.Context, x, y float64) error {
+	for _, typ := range []string{"mousePressed", "mouseReleased"} {
+		_, err := p.browser.Send(ctx, p.sessionID, "Input.dispatchMouseEvent", map[string]any{
+			"type":       typ,
+			"x":          x,
+			"y":          y,
+			"button":     "left",
+			"clickCount": 1,
+		})
+		if err != nil {
+			return fmt.Errorf("Input.dispatchMouseEvent(%s): %w", typ, err)
+		}
+	}
+	return nil
+}
+
+// DispatchText sends text to the focused element via CDP Input.insertText.
+func (p *Page) DispatchText(ctx context.Context, text string) error {
+	_, err := p.browser.Send(ctx, p.sessionID, "Input.insertText", map[string]any{
+		"text": text,
+	})
+	return err
 }
 
 // Navigate navigates the page to targetURL.
