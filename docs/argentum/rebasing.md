@@ -5,27 +5,29 @@ Branching model, squashable feature branch registry, and procedures for syncing 
 ## Branch Model
 
 - **`master`**: Strict fast-forward mirror of `upstream/master` (`ungoogled-chromium`). Never receives Argentum commits.
-- **`main`**: Argentum's primary branch, based directly on `master`. Every commit above `master` is a single squashed commit representing one registered squashable feature branch in stack order.
-- **Squashable feature branches**: Topic branches where changes are developed as small, atomic commits and squashed onto `main` (1:1 mapping with commits on `main`).
+- **`main`**: Strict base on `master`. Every commit above `master` is a single squashed commit representing one registered squashable feature branch, applied in **Squashable Branches (Squash Order)** sequence.
+- **Squashable feature branches**: Topic branches where changes are developed as small, atomic commits, stacked in squash order (each branch rebased onto the preceding branch) and squashed onto `main` (1:1 mapping with commits on `main`).
 
-## Squashable Branches
+## Squashable Branches (Squash Order)
 
 1. **Branding (`docs/rebrand-argentum`)**: All Argentum branding (logo, icon generation, product strings, metadata, Linux profile naming in `assets/branding/` and `scripts/apply_branding.py`) and repository documentation (`README.md`, `SUPPORT.md`, `AGENTS.md`, `docs/argentum/`, `.agents/skills/`).
+2. **Build (`feat/build-environment`)**: All build setup and CI changes — standardized `uv` Python environment (`pyproject.toml`, `uv.lock`), Ubuntu 24.04 Podman container (`Containerfile`, `.containerignore`, `scripts/container.sh`), Linux Chromium build pipeline, additive Linux patches and GN flags (`scripts/build_linux.py`, `argentum/config/`, `argentum/patches/`), AppImage packaging (`scripts/package_appimage.py`), modernized GitHub Actions workflows and `CODEOWNERS` (`.github/`, removal of `shell.nix` and `.requirements.txt`).
 
 ## Rules
 
 - Never commit Argentum changes to `master`; keep `master` strictly fast-forwardable from `upstream/master`.
-- Keep `main` strictly based on `master` with exactly one squashed commit per registered feature branch in **Squashable Branches** order.
+- Keep `main` strictly based on `master` with exactly one squashed commit per registered feature branch, squashed in **Squashable Branches (Squash Order)** sequence (`1.` → `2.` → ...).
+- Rebase each dependent feature branch onto the preceding squashable branch so the stack matches the squash order.
 - Develop work on feature branches in small, atomic, additive commits to minimize conflict surface.
-- Update **Squashable Branches** whenever a squashable feature branch is added, renamed, or retired.
+- Update **Squashable Branches (Squash Order)** whenever a squashable feature branch is added, renamed, or retired.
 
 ## Integrating a Feature Branch into main
 
-1. **Rebase the feature branch onto `main`**:
+1. **Rebase the feature branch onto the preceding branch (or `main`)**:
 
    ```sh
    git checkout <branch>
-   git rebase main
+   git rebase <preceding-branch-or-main>
    ```
 
 2. **Squash-merge the feature branch into `main`**:
@@ -88,7 +90,7 @@ Branching model, squashable feature branch registry, and procedures for syncing 
   git rebase --continue
   ```
 
-- **Rebuilding `main` from scratch**: If re-stacking `main` directly from feature branches instead of rebasing `main`, reset `main` to `master` and squash-merge each registered branch in **Squashable Branches** stack order:
+- **Rebuilding `main` from scratch**: If re-stacking `main` directly from feature branches instead of rebasing `main`, reset `main` to `master` and squash-merge each registered branch in **Squashable Branches (Squash Order)** sequence:
 
   ```sh
   git checkout main
