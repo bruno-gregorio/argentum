@@ -208,6 +208,7 @@ def apply_symbolic_icons(symbolic_svg_path: Path, src_dir: Path, dry_run: bool) 
     """Inject monochrome Argentum silhouette into WebUI iconsets, SVGs, and native .icon files."""
     commands = parse_symbolic_svg_commands(symbolic_svg_path)
     path_24 = transform_svg_path(commands, 1.0, 1.0)
+    path_24_full = transform_svg_path(commands, 1.12, 1.12, -1.44, -1.44)
     path_960 = transform_svg_path(commands, 40.0, 40.0, 0.0, -960.0, decimals=0)
     path_20 = transform_svg_path(commands, 20.0 / 24.0, 20.0 / 24.0)
     path_16 = transform_svg_path(commands, 16.0 / 24.0, 16.0 / 24.0)
@@ -275,7 +276,14 @@ def apply_symbolic_icons(symbolic_svg_path: Path, src_dir: Path, dry_run: bool) 
         "update symbolic searchbox legacy icon",
     )
 
-    # 6-9. Native Chromium .icon vector icons
+    # 6-10. Dark WebUI toolbar/drawer logo and native Chromium .icon vector icons
+    write_if_changed(
+        src_dir / "ui" / "webui" / "resources" / "images" / "chrome_logo_dark.svg",
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path fill="#fff" d="{path_24_full}"/></svg>\n',
+        dry_run,
+        "update dark WebUI toolbar logo (chrome_logo_dark.svg)",
+    )
+
     vector_icon_targets = (
         ("components/omnibox/browser/vector_icons/chrome_product.icon", 24),
         ("components/omnibox/browser/vector_icons/product_chrome_refresh_old.icon", 15),
@@ -964,6 +972,16 @@ def apply_to_chromium_src(
             else:
                 build_ico(backend, svg_path, win_ico)
                 print(f"replaced ICO -> {win_ico}")
+            replaced += 1
+
+        product_logo_svg = theme_root / "chromium" / "product_logo.svg"
+        if product_logo_svg.is_file():
+            write_if_changed(
+                product_logo_svg,
+                svg_path.read_text(encoding="utf-8"),
+                dry_run,
+                "replace product_logo.svg",
+            )
             replaced += 1
 
         if replaced == 0:
