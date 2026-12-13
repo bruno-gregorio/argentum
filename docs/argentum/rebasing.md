@@ -1,13 +1,46 @@
 # Upstream Sync & Rebasing
 
-Procedure for keeping `master` mirrored to upstream `ungoogled-chromium` and rebasing Argentum branches onto it.
+Branching model, squashable feature branch registry, and procedures for syncing `master` with upstream `ungoogled-chromium` and maintaining `main`.
+
+## Branch Model
+
+- **`master`**: Strict fast-forward mirror of `upstream/master` (`ungoogled-chromium`). Never receives Argentum commits.
+- **`main`**: Argentum's primary branch, based directly on `master`. Every commit above `master` is a single squashed commit representing one registered squashable feature branch in stack order.
+- **Squashable feature branches**: Topic branches where changes are developed as small, atomic commits and squashed onto `main` (1:1 mapping with commits on `main`).
+
+## Squashable Branches
+
+1. **Branding (`docs/rebrand-argentum`)**: All Argentum branding (logo, icon generation, product strings, metadata, Linux profile naming in `assets/branding/` and `scripts/apply_branding.py`) and repository documentation (`README.md`, `SUPPORT.md`, `AGENTS.md`, `docs/argentum/`, `.agents/skills/`).
 
 ## Rules
 
 - Never commit Argentum changes to `master`; keep `master` strictly fast-forwardable from `upstream/master`.
-- Keep commits atomic and additive to minimize conflict surface.
+- Keep `main` strictly based on `master` with exactly one squashed commit per registered feature branch in **Squashable Branches** order.
+- Develop work on feature branches in small, atomic, additive commits to minimize conflict surface.
+- Update **Squashable Branches** whenever a squashable feature branch is added, renamed, or retired.
 
-## Steps
+## Integrating a Feature Branch into main
+
+1. **Rebase the feature branch onto `main`**:
+
+   ```sh
+   git checkout <branch>
+   git rebase main
+   ```
+
+2. **Squash-merge the feature branch into `main`**:
+
+   ```sh
+   git checkout main
+   git merge --squash <branch>
+   git commit
+   ```
+
+3. **Fold follow-up updates into the branch's existing `main` commit (if already present)**: If `<branch>` already has a squashed commit on `main`, fold the new squashed commit into it with `git rebase -i master` (`squash` or `fixup`) so `main` retains one commit per registered branch.
+
+4. **Run validation**: Execute the local checks listed in [contributing.md](contributing.md).
+
+## Syncing Upstream & Rebasing main
 
 1. **Configure the `upstream` remote (one-time)**:
 
@@ -23,14 +56,27 @@ Procedure for keeping `master` mirrored to upstream `ungoogled-chromium` and reb
    git merge --ff-only upstream/master
    ```
 
-3. **Rebase the Argentum branch onto `master`**:
+3. **Rebase `main` onto `master`**:
 
    ```sh
-   git checkout <branch>
+   git checkout main
    git rebase master
    ```
 
-4. **Run post-rebase validation**: Execute the local checks listed in [contributing.md](contributing.md).
+4. **Rebase active feature branches onto the updated `main`**:
+
+   ```sh
+   git checkout <branch>
+   git rebase main
+   ```
+
+5. **Run post-rebase validation**: Execute the local checks listed in [contributing.md](contributing.md).
+
+6. **Publish the rebased `main` branch**:
+
+   ```sh
+   git push --force-with-lease origin main
+   ```
 
 ## Exceptions
 
@@ -40,6 +86,14 @@ Procedure for keeping `master` mirrored to upstream `ungoogled-chromium` and reb
   git checkout --theirs README.md
   git add README.md
   git rebase --continue
+  ```
+
+- **Rebuilding `main` from scratch**: If re-stacking `main` directly from feature branches instead of rebasing `main`, reset `main` to `master` and squash-merge each registered branch in **Squashable Branches** stack order:
+
+  ```sh
+  git checkout main
+  git reset --hard master
+  git merge --squash <branch> && git commit
   ```
 
 - **Patch conflicts after a Chromium bump**: Refresh any conflicting Argentum patches using the GNU Quilt workflow in [Upstream Developing & Quilt Workflow](../developing.md).

@@ -4,9 +4,9 @@ Guidelines and validation checks for submitting changes to Argentum while preser
 
 ## Rules
 
-- Keep `master` untouched; branch off `master` (or the active Argentum integration branch) and submit changes via Pull Requests.
+- Keep `master` untouched; work on a feature branch off `main` and squash-merge into `main` via Pull Requests (one squashed commit per registered feature branch).
 - Follow the file ownership boundaries in [architecture.md](architecture.md); prefer additive files and patches over editing upstream files.
-- Keep commits small, atomic, and separated by concern (documentation, branding, configuration, patches).
+- Keep feature-branch commits small, atomic, and separated by concern, and register new squashable branches in [rebasing.md](rebasing.md).
 
 ## Local Validation Checks
 
@@ -34,4 +34,4 @@ Query [Upstream Developing & Quilt Workflow](../developing.md) for refreshing GN
 
 ## Upstream Rebasing
 
-Query [rebasing.md](rebasing.md) for syncing `master` with upstream and rebasing Argentum branches.
+Query [rebasing.md](rebasing.md) for the `master`/`main` branching model, registered squashable feature branches, syncing with upstream, and rebasing `main`.

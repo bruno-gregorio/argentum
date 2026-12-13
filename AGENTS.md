@@ -4,12 +4,13 @@ Agent instructions for Argentum, a downstream fork of [`ungoogled-chromium`](htt
 
 ## Rebase-First Rules
 
-- Never commit to `master`; it mirrors upstream `ungoogled-chromium`. Work on a topic or feature branch.
+- Never commit to `master`; it mirrors upstream `ungoogled-chromium`.
+- Keep `main` based on `master` as one squashed commit per registered feature branch; develop on a feature branch and squash-merge into `main`.
 - Keep diffs minimal and additive; prefer new files over editing upstream-owned files.
 - Do not edit upstream-owned files (`docs/*.md`, `.github/`, `CODEOWNERS`, `LICENSE`, `utils/`, `devutils/`, `patches/core/`, `patches/extra/`, `patches/upstream-fixes/`) unless explicitly requested.
 - Only `README.md` and `SUPPORT.md` intentionally override upstream root files.
 - Place Argentum docs in `docs/argentum/` and layer future patches/config additively after upstream patches.
-- Keep commits small, atomic, and separated by concern so rebasing onto `master` stays clean.
+- Keep feature-branch commits small, atomic, and separated by concern, and register new squashable branches in `docs/argentum/rebasing.md`.
 
 ## Base Version
 
@@ -22,7 +23,7 @@ Query [docs/argentum/architecture.md](docs/argentum/architecture.md) for the ful
 
 ## Upstream Rebasing
 
-Query [docs/argentum/rebasing.md](docs/argentum/rebasing.md) when syncing `master` with upstream `ungoogled-chromium`, rebasing Argentum branches, or resolving conflicts on `README.md` and `SUPPORT.md`.
+Query [docs/argentum/rebasing.md](docs/argentum/rebasing.md) for the `master`/`main` branching model, registered squashable feature branches, syncing with upstream `ungoogled-chromium`, and resolving rebase conflicts.
 
 ## Validation & Contributing
 
