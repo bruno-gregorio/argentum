@@ -225,7 +225,7 @@
 +
 --- /dev/null
 +++ b/chrome/browser/argentum/control_bridge.cc
-@@ -0,0 +1,726 @@
+@@ -0,0 +1,731 @@
 +// Copyright 2026 The Argentum Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -265,6 +265,7 @@
 +#include "content/public/browser/web_contents.h"
 +#include "content/public/browser/web_contents_observer.h"
 +#include "content/public/common/isolated_world_ids.h"
++#include "mojo/public/cpp/bindings/callback_helpers.h"
 +#include "third_party/blink/public/common/input/web_mouse_event.h"
 +
 +namespace argentum {
@@ -669,6 +670,8 @@
 +    }
 +
 +    if (target_browser && !indices.empty()) {
++      std::sort(indices.begin(), indices.end());
++      indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
 +      TabStripModel* tsm = target_browser->GetTabStripModel();
 +      tab_groups::TabGroupId gid =
 +          existing_group.has_value() ? *existing_group : tsm->AddToNewGroup(indices);
@@ -727,18 +730,20 @@
 +      return;
 +    }
 +    content::RenderFrameHost* rfh = wc->GetPrimaryMainFrame();
-+    if (!rfh) {
-+      SendError(client_fd, id, -32000, "no primary main frame");
++    if (!rfh || !rfh->IsRenderFrameLive()) {
++      SendError(client_fd, id, -32000, "primary main frame not live");
 +      return;
 +    }
-+    rfh->ExecuteJavaScriptInIsolatedWorld(
-+        base::UTF8ToUTF16(*expr),
++    auto cb = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
 +        base::BindOnce(
 +            [](ControlBridge* bridge, int cfd, int64_t req_id,
 +               base::Value val) {
 +              bridge->SendReply(cfd, req_id, std::move(val));
 +            },
 +            this, client_fd, id),
++        base::Value());
++    rfh->ExecuteJavaScriptInIsolatedWorld(
++        base::UTF8ToUTF16(*expr), std::move(cb),
 +        content::ISOLATED_WORLD_ID_CONTENT_END + 1);
 +    return;
 +  }
