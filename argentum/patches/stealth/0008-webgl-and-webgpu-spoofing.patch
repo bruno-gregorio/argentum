@@ -1,0 +1,229 @@
+--- a/ui/gl/BUILD.gn
++++ b/ui/gl/BUILD.gn
+@@ -205,6 +205,7 @@
+   deps = [
+     ":buildflags",
+     "//build:chromeos_buildflags",
++    "//components/argentum:mask_config",
+     "//mojo/public/cpp/bindings",
+     "//third_party/re2",
+     "//ui/base:ozone_buildflags",
+--- a/ui/gl/gl_features.cc
++++ b/ui/gl/gl_features.cc
+@@ -10,6 +10,7 @@
+ #include "base/strings/string_split.h"
+ #include "base/system/sys_info.h"
+ #include "build/build_config.h"
++#include "components/argentum/mask_config.h"
+ #include "ui/gl/gl_switches.h"
+ 
+ #if BUILDFLAG(IS_WIN)
+@@ -284,6 +285,9 @@
+ }
+ #else
+ bool IsSwiftShaderAllowed(const base::CommandLine* command_line) {
++  if (argentum::GetMaskConfig().enabled) {
++    return true;
++  }
+   // If the switch to opt-into unsafe SwiftShader is present, always allow
+   // SwiftShader.
+   if (command_line->HasSwitch(switches::kEnableUnsafeSwiftShader)) {
+--- a/gpu/command_buffer/service/BUILD.gn
++++ b/gpu/command_buffer/service/BUILD.gn
+@@ -381,6 +381,7 @@
+     ":service",
+     "//base",
+     "//build:chromecast_buildflags",
++    "//components/argentum:mask_config",
+     "//components/crash/core/common",
+     "//components/persistent_cache",
+     "//components/version_info",
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+@@ -27,6 +27,7 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#include "components/argentum/mask_config.h"
+ #include "gpu/command_buffer/service/command_buffer_service.h"
+ #include "gpu/command_buffer/service/decoder_client.h"
+ #include "gpu/command_buffer/service/feature_info.h"
+@@ -1427,6 +1428,7 @@
+   // Deprecation warning for SwiftShader WebGL fallback
+   if (feature_info_->IsWebGLContext() &&
+       gl::GetANGLEImplementation() == gl::ANGLEImplementation::kSwiftShader &&
++      !argentum::GetMaskConfig().enabled &&
+       !base::CommandLine::ForCurrentProcess()->HasSwitch(
+           switches::kEnableUnsafeSwiftShader)) {
+     constexpr const char* kSwiftShaderFallbackDeprcationMessage =
+--- a/gpu/command_buffer/service/service_utils.cc
++++ b/gpu/command_buffer/service/service_utils.cc
+@@ -16,6 +16,7 @@
+ #include "base/strings/string_split.h"
+ #include "base/strings/string_util.h"
+ #include "build/build_config.h"
++#include "components/argentum/mask_config.h"
+ #include "gpu/command_buffer/common/gles2_cmd_utils.h"
+ #include "gpu/command_buffer/service/context_group.h"
+ #include "gpu/command_buffer/service/gpu_switches.h"
+@@ -267,11 +268,18 @@
+       }
+     }
+   }
++  const auto& mask_cfg = argentum::GetMaskConfig();
++  const bool argentum_webgpu =
++      mask_cfg.enabled && (!mask_cfg.webgpu.vendor.empty() ||
++                           !mask_cfg.webgpu.architecture.empty() ||
++                           !mask_cfg.webgpu.description.empty());
+   gpu_preferences.enable_webgpu =
+       command_line->HasSwitch(switches::kEnableUnsafeWebGPU) ||
+-      base::FeatureList::IsEnabled(features::kWebGPUService);
++      base::FeatureList::IsEnabled(features::kWebGPUService) ||
++      argentum_webgpu;
+   gpu_preferences.enable_unsafe_webgpu =
+-      command_line->HasSwitch(switches::kEnableUnsafeWebGPU);
++      command_line->HasSwitch(switches::kEnableUnsafeWebGPU) ||
++      argentum_webgpu;
+   gpu_preferences.enable_webgpu_developer_features =
+       command_line->HasSwitch(switches::kEnableWebGPUDeveloperFeatures);
+   gpu_preferences.use_webgpu_adapter = ParseWebGPUAdapterName(command_line);
+--- a/third_party/blink/renderer/modules/webgl/BUILD.gn
++++ b/third_party/blink/renderer/modules/webgl/BUILD.gn
+@@ -195,6 +195,7 @@
+ 
+   public_deps = [ "//device/vr/public/mojom:vr_service_blink" ]
+   deps = [
++    "//components/argentum:mask_config",
+     "//device/vr/buildflags",
+     "//gpu/command_buffer/client:gles2_implementation",
+     "//gpu/command_buffer/client:gles2_interface",
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -45,6 +45,7 @@
+ #include "base/trace_event/memory_dump_manager.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#include "components/argentum/mask_config.h"
+ #include "components/viz/common/gpu/raster_context_provider.h"
+ #include "components/viz/common/resources/shared_image_format_utils.h"
+ #include "device/vr/buildflags/buildflags.h"
+@@ -4237,12 +4238,24 @@
+       return GetIntParameter(script_state, pname);
+     case GL_MAX_TEXTURE_IMAGE_UNITS:
+       return GetIntParameter(script_state, pname);
+-    case GL_MAX_TEXTURE_SIZE:
++    case GL_MAX_TEXTURE_SIZE: {
++      const auto& mask_cfg = argentum::GetMaskConfig();
++      if (mask_cfg.enabled && mask_cfg.webgl.max_texture_size.has_value() &&
++          *mask_cfg.webgl.max_texture_size > 0) {
++        return WebGLAny(script_state, *mask_cfg.webgl.max_texture_size);
++      }
+       return GetIntParameter(script_state, pname);
++    }
+     case GL_MAX_VARYING_VECTORS:
+       return GetIntParameter(script_state, pname);
+-    case GL_MAX_VERTEX_ATTRIBS:
++    case GL_MAX_VERTEX_ATTRIBS: {
++      const auto& mask_cfg = argentum::GetMaskConfig();
++      if (mask_cfg.enabled && mask_cfg.webgl.max_vertex_attribs.has_value() &&
++          *mask_cfg.webgl.max_vertex_attribs > 0) {
++        return WebGLAny(script_state, *mask_cfg.webgl.max_vertex_attribs);
++      }
+       return GetIntParameter(script_state, pname);
++    }
+     case GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS:
+       return GetIntParameter(script_state, pname);
+     case GL_MAX_VERTEX_UNIFORM_VECTORS:
+@@ -4358,6 +4371,11 @@
+       return ScriptValue::CreateNull(script_state->GetIsolate());
+     case WebGLDebugRendererInfo::kUnmaskedRendererWebgl:
+       if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
++        const auto& mask_cfg = argentum::GetMaskConfig();
++        if (mask_cfg.enabled && !mask_cfg.webgl.renderer.empty()) {
++          return WebGLAny(script_state,
++                          String::FromUtf8(mask_cfg.webgl.renderer));
++        }
+         if (base::FeatureList::IsEnabled(blink::features::kSpoofWebGLInfo))
+           return WebGLAny(script_state, String(blink::features::kSpoofWebGLRendererParam.Get()));
+         return WebGLAny(script_state,
+@@ -4369,6 +4387,11 @@
+       return ScriptValue::CreateNull(script_state->GetIsolate());
+     case WebGLDebugRendererInfo::kUnmaskedVendorWebgl:
+       if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
++        const auto& mask_cfg = argentum::GetMaskConfig();
++        if (mask_cfg.enabled && !mask_cfg.webgl.vendor.empty()) {
++          return WebGLAny(script_state,
++                          String::FromUtf8(mask_cfg.webgl.vendor));
++        }
+         if (base::FeatureList::IsEnabled(blink::features::kSpoofWebGLInfo))
+           return WebGLAny(script_state, String(blink::features::kSpoofWebGLVendorParam.Get()));
+         return WebGLAny(script_state,
+--- a/third_party/blink/renderer/modules/webgpu/BUILD.gn
++++ b/third_party/blink/renderer/modules/webgpu/BUILD.gn
+@@ -111,6 +111,7 @@
+     "wgsl_language_features.h",
+   ]
+   deps = [
++    "//components/argentum:mask_config",
+     "//gpu/command_buffer/client:webgpu_interface",
+     "//services/metrics/public/cpp:ukm_builders",
+     "//skia",
+--- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/modules/webgpu/gpu_adapter.h"
+ 
++#include "components/argentum/mask_config.h"
+ #include "services/metrics/public/cpp/ukm_builders.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_object_builder.h"
+@@ -124,15 +125,35 @@
+ }
+ 
+ GPUAdapterInfo* GPUAdapter::CreateAdapterInfoForAdapter() {
++  const auto& mask_cfg = argentum::GetMaskConfig();
++  const bool spoof_webgpu =
++      mask_cfg.enabled && (!mask_cfg.webgpu.vendor.empty() ||
++                           !mask_cfg.webgpu.architecture.empty() ||
++                           !mask_cfg.webgpu.description.empty());
++  String vendor = vendor_;
++  String architecture = architecture_;
++  String description = description_;
+   bool is_fallback_adapter = adapter_type_ == wgpu::AdapterType::CPU;
++  if (spoof_webgpu) {
++    if (!mask_cfg.webgpu.vendor.empty()) {
++      vendor = String::FromUtf8(mask_cfg.webgpu.vendor);
++    }
++    if (!mask_cfg.webgpu.architecture.empty()) {
++      architecture = String::FromUtf8(mask_cfg.webgpu.architecture);
++    }
++    if (!mask_cfg.webgpu.description.empty()) {
++      description = String::FromUtf8(mask_cfg.webgpu.description);
++    }
++    is_fallback_adapter = false;
++  }
+ 
+   GPUAdapterInfo* info;
+   if (RuntimeEnabledFeatures::WebGPUDeveloperFeaturesEnabled()) {
+     // If WebGPU developer features have been enabled then provide all available
+     // adapter info values.
+     info = MakeGarbageCollected<GPUAdapterInfo>(
+-        vendor_, architecture_, subgroup_min_size_, subgroup_max_size_,
+-        is_fallback_adapter, device_, description_, driver_,
++        vendor, architecture, subgroup_min_size_, subgroup_max_size_,
++        is_fallback_adapter, device_, description, driver_,
+         FromDawnEnum(backend_type_), FromDawnEnum(adapter_type_),
+         d3d_shader_model_, vk_driver_version_, FromDawnEnum(power_preference_));
+ 
+@@ -145,8 +166,8 @@
+     }
+   } else {
+     info = MakeGarbageCollected<GPUAdapterInfo>(
+-        vendor_, architecture_, subgroup_min_size_, subgroup_max_size_,
+-        is_fallback_adapter);
++        vendor, architecture, subgroup_min_size_, subgroup_max_size_,
++        is_fallback_adapter, String(), spoof_webgpu ? description : String());
+   }
+ 
+   // SAFETY: Required from caller

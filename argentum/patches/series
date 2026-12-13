@@ -5,3 +5,6 @@ stealth/0003-chrome-brand-ua-client-hints-and-navigator.patch
 stealth/0004-screen-viewport-css-media-and-touch.patch
 stealth/0005-timezone-locale-and-geolocation.patch
 stealth/0006-webrtc-ip-spoofing.patch
+stealth/0007-deterministic-canvas-and-audio.patch
+stealth/0008-webgl-and-webgpu-spoofing.patch
+stealth/0009-fonts-media-devices-and-voices.patch
