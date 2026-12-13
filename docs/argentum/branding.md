@@ -1,11 +1,11 @@
 # Branding
 
-Visual identity assets and icon integration workflow for Argentum.
+Visual identity assets, product naming, and build integration workflow for Argentum.
 
 ## Assets
 
 - [`assets/branding/argentum-logo.svg`](../../assets/branding/argentum-logo.svg) — Canonical `512×512` transparent vector logo.
-- [`scripts/apply_branding.py`](../../scripts/apply_branding.py) — Exports raster icon sets and injects Argentum icons into an unpacked Chromium source tree.
+- [`scripts/apply_branding.py`](../../scripts/apply_branding.py) — Exports raster icon sets and injects Argentum icons, `BRANDING` metadata, localized Grit strings, and Linux profile directory naming into an unpacked Chromium source tree.
 
 ## Color Palette
 
@@ -21,7 +21,7 @@ Visual identity assets and icon integration workflow for Argentum.
    ./scripts/apply_branding.py --export-dir build/icons
    ```
 
-2. **Replace Chromium product icons in an unpacked source tree** (run after applying patches and before `gn gen`):
+2. **Apply Argentum icons and text branding to an unpacked source tree** (run after applying patches and before `gn gen`):
 
    ```sh
    ./scripts/apply_branding.py --src build/src
@@ -30,7 +30,9 @@ Visual identity assets and icon integration workflow for Argentum.
 ## Exceptions
 
 - **Rectangular wordmark assets (`product_logo_name_*.png`)**: Intentionally skipped by `scripts/apply_branding.py` because the canonical logo is a square emblem; only square icons and `chromium.ico` are replaced.
-- **Missing rasterizer**: Install ImageMagick (`magick`) or `librsvg` (`rsvg-convert`) before running `scripts/apply_branding.py`.
+- **Chromium attribution and `ChromiumOS` strings**: `IDS_VERSION_UI_LICENSE*` link text to the Chromium open-source project, `ChromiumOS` labels, and `The Argentum and Chromium Authors` copyright credit are preserved when rebranding Grit strings.
+- **Selective icon or text branding**: Pass `--skip-icons` or `--skip-text` to `scripts/apply_branding.py --src` when re-applying only one layer.
+- **Missing rasterizer**: Install ImageMagick (`magick`) or `librsvg` (`rsvg-convert`) before running icon export or `--src` icon replacement.
 
 ## Build Pipeline
 
