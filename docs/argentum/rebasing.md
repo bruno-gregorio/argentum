@@ -12,6 +12,7 @@ Branching model, squashable feature branch registry, and procedures for syncing 
 
 1. **Branding (`docs/rebrand-argentum`)**: All Argentum branding (logo, icon generation, product strings, metadata, Linux profile naming in `assets/branding/` and `scripts/apply_branding.py`) and repository documentation (`README.md`, `SUPPORT.md`, `AGENTS.md`, `docs/argentum/`, `.agents/skills/`).
 2. **Build (`feat/build-environment`)**: All build setup and CI changes — standardized `uv` Python environment (`pyproject.toml`, `uv.lock`), Ubuntu 24.04 Podman container (`Containerfile`, `.containerignore`, `scripts/container.sh`), Linux Chromium build pipeline, additive Linux patches and GN flags (`scripts/build_linux.py`, `argentum/config/`, `argentum/patches/`), AppImage packaging (`scripts/package_appimage.py`), modernized GitHub Actions workflows and `CODEOWNERS` (`.github/`, removal of `shell.nix` and `.requirements.txt`).
+3. **Stealth (`feat/stealth`)**: C++ anti-detection patches (`argentum/patches/stealth/`), Go stealth launcher/GeoIP/profile module and TDD mock detection E2E suite (`argentum/go/`), and stealth documentation (`docs/argentum/stealth.md`).
 
 ## Rules
 
