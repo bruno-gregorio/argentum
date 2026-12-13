@@ -3,6 +3,7 @@ package control
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -134,7 +135,7 @@ func (c *Client) Close() error {
 func (c *Client) readLoop() {
 	defer close(c.doneCh)
 	scanner := bufio.NewScanner(c.conn)
-	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	scanner.Buffer(make([]byte, 64*1024), 32*1024*1024)
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		if len(line) == 0 {
@@ -287,6 +288,38 @@ func (c *Client) DispatchRelativeMouseMove(ctx context.Context, targetID string,
 		"dy":       dy,
 	})
 	return err
+}
+
+// CaptureScreenshot captures the native tab surface bitmap in Chromium without mutating
+// page/viewport geometry, then resizes (if maxW/maxH are exceeded) and encodes off the UI thread.
+func (c *Client) CaptureScreenshot(ctx context.Context, targetID, format string, quality, maxW, maxH int, optimizeForSpeed bool) ([]byte, int, int, error) {
+	raw, err := c.Call(ctx, "page.captureScreenshot", map[string]any{
+		"targetId":         targetID,
+		"format":           format,
+		"quality":          quality,
+		"maxWidth":         maxW,
+		"maxHeight":        maxH,
+		"optimizeForSpeed": optimizeForSpeed,
+	})
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	var res struct {
+		Data   string `json:"data"`
+		Width  int    `json:"width"`
+		Height int    `json:"height"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return nil, 0, 0, err
+	}
+	if res.Data == "" {
+		return nil, 0, 0, errors.New("empty ControlBridge screenshot data")
+	}
+	imgBytes, err := base64.StdEncoding.DecodeString(res.Data)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return imgBytes, res.Width, res.Height, nil
 }
 
 func (c *Client) StartVideoCapture(ctx context.Context, params map[string]any) (json.RawMessage, error) {

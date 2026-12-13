@@ -148,3 +148,69 @@ func TestKeyPressRepeatAndSequenceReleaseAll(t *testing.T) {
 		t.Fatalf("expected mousePressed=%v mouseReleased=%v mouseWheel=%v", sawMousePressed, sawMouseReleased, sawWheel)
 	}
 }
+
+func TestDragSpeedParsingTimingAndExecution(t *testing.T) {
+	if px, inst, err := ParseDragSpeed("slow"); err != nil || inst || px != 250 {
+		t.Fatalf("ParseDragSpeed(slow) = (%v, %v, %v)", px, inst, err)
+	}
+	if px, inst, err := ParseDragSpeed("instant"); err != nil || !inst || px != 0 {
+		t.Fatalf("ParseDragSpeed(instant) = (%v, %v, %v)", px, inst, err)
+	}
+	if px, inst, err := ParseDragSpeed(400.0); err != nil || inst || px != 400 {
+		t.Fatalf("ParseDragSpeed(400) = (%v, %v, %v)", px, inst, err)
+	}
+	if _, _, err := ParseDragSpeed("ludicrous"); err == nil {
+		t.Fatal("expected invalid speed string to fail")
+	}
+
+	stepsSlow, durSlow, delaySlow, err := ResolveDragTiming(500, DragOptions{Speed: "slow"})
+	if err != nil {
+		t.Fatalf("ResolveDragTiming slow: %v", err)
+	}
+	if durSlow != 2000 || stepsSlow < 32 || delaySlow <= 0 {
+		t.Fatalf("unexpected slow timing: steps=%d dur=%dms delay=%v", stepsSlow, durSlow, delaySlow)
+	}
+	stepsFast, durFast, _, err := ResolveDragTiming(500, DragOptions{Speed: "fast"})
+	if err != nil {
+		t.Fatalf("ResolveDragTiming fast: %v", err)
+	}
+	if durFast >= durSlow || stepsFast < 8 {
+		t.Fatalf("expected fast (%dms/%d) < slow (%dms/%d)", durFast, stepsFast, durSlow, stepsSlow)
+	}
+	stepsInst, durInst, delayInst, err := ResolveDragTiming(500, DragOptions{Speed: "instant"})
+	if err != nil || durInst != 0 || delayInst != 0 || stepsInst < 2 {
+		t.Fatalf("unexpected instant timing: steps=%d dur=%d delay=%v err=%v", stepsInst, durInst, delayInst, err)
+	}
+	stepsDel, durDel, delayDel, err := ResolveDragTiming(160, DragOptions{StepDelayMs: 25})
+	if err != nil || stepsDel != 10 || durDel != 250 || delayDel != 25*time.Millisecond {
+		t.Fatalf("unexpected step_delay_ms timing: steps=%d dur=%d delay=%v err=%v", stepsDel, durDel, delayDel, err)
+	}
+
+	disp := &mockDispatcher{}
+	eng := NewEngine(disp)
+	tab := TabRef{TabID: "t-speed", TargetID: "tgt", CDPSessionID: "sess"}
+	ctx := context.Background()
+
+	// Compare elapsed wall time between instant and slow pointer drag.
+	t0 := time.Now()
+	if _, err := eng.DragAndDrop(ctx, tab, DragOptions{
+		Mode: "pointer", StartX: 0, StartY: 0, EndX: 25, EndY: 0, Speed: "instant",
+	}); err != nil {
+		t.Fatalf("instant DragAndDrop: %v", err)
+	}
+	instElapsed := time.Since(t0)
+
+	t1 := time.Now()
+	if err := eng.ExecuteSequence(ctx, tab, []SequenceStep{{
+		Type:   "drag_and_drop",
+		Mode:   "pointer",
+		StartX: 0, StartY: 0, EndX: 50, EndY: 0,
+		Speed: "slow",
+	}}, 1000, 1000); err != nil {
+		t.Fatalf("slow ExecuteSequence drag: %v", err)
+	}
+	slowElapsed := time.Since(t1)
+	if slowElapsed < 150*time.Millisecond || slowElapsed <= instElapsed {
+		t.Fatalf("expected slow drag (%v) noticeably slower than instant (%v)", slowElapsed, instElapsed)
+	}
+}

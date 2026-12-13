@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -182,5 +185,49 @@ func TestCaptureAudioClipAndTeardown(t *testing.T) {
 	}
 	if len(be.audioStopped) < 2 {
 		t.Fatalf("expected StopNativeAudio called twice, got %d", len(be.audioStopped))
+	}
+}
+
+func TestDownscaleImageIfNeededBilinear(t *testing.T) {
+	// 100x50 image: top half black, bottom half white to verify smooth bilinear scaling.
+	src := image.NewRGBA(image.Rect(0, 0, 100, 50))
+	for y := 0; y < 50; y++ {
+		v := uint8(0)
+		if y >= 25 {
+			v = 255
+		}
+		for x := 0; x < 100; x++ {
+			src.SetRGBA(x, y, color.RGBA{R: v, G: v, B: v, A: 255})
+		}
+	}
+	var rawPNG bytes.Buffer
+	if err := png.Encode(&rawPNG, src); err != nil {
+		t.Fatal(err)
+	}
+
+	outPNG, ow, oh, err := DownscaleImageIfNeeded(rawPNG.Bytes(), "png", 50, 25, 80)
+	if err != nil {
+		t.Fatalf("DownscaleImageIfNeeded png: %v", err)
+	}
+	if ow != 50 || oh != 25 || len(outPNG) == 0 {
+		t.Fatalf("unexpected PNG dims %dx%d len=%d", ow, oh, len(outPNG))
+	}
+	decoded, err := png.Decode(bytes.NewReader(outPNG))
+	if err != nil {
+		t.Fatalf("decode scaled png: %v", err)
+	}
+	// Seam row should show interpolated gray (neither pure 0 nor 255).
+	rMid, _, _, _ := decoded.At(25, 12).RGBA()
+	mid8 := rMid >> 8
+	if mid8 == 0 || mid8 == 255 {
+		t.Fatalf("expected bilinear seam interpolation (0 < gray < 255), got %d", mid8)
+	}
+
+	outJPG, jw, jh, err := DownscaleImageIfNeeded(rawPNG.Bytes(), "jpeg", 40, 40, 85)
+	if err != nil {
+		t.Fatalf("DownscaleImageIfNeeded jpeg: %v", err)
+	}
+	if jw != 40 || jh != 20 || !bytes.HasPrefix(outJPG, []byte{0xff, 0xd8}) {
+		t.Fatalf("unexpected JPEG output dims=%dx%d len=%d", jw, jh, len(outJPG))
 	}
 }

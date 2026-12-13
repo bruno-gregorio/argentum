@@ -1,5 +1,5 @@
---- a/chrome/browser/BUILD.gn
-+++ b/chrome/browser/BUILD.gn
+--- a/chrome/browser/BUILD.gn	2026-12-13 19:26:14.340877544 -0300
++++ b/chrome/browser/BUILD.gn	2026-12-13 19:26:14.345116480 -0300
 @@ -1554,6 +1554,12 @@
      ]
  
@@ -21,7 +21,7 @@
        "//chrome/browser/ui/content_settings:impl",
        "//chrome/browser/ui/lens",
        "//chrome/browser/ui/read_anything",
-@@ -1636,7 +1643,11 @@
+@@ -1636,7 +1643,12 @@
        "//components/soda",
        "//components/soda:constants",
        "//components/soda:utils",
@@ -30,11 +30,12 @@
        "//components/webapps/isolated_web_apps",
 +      "//media",
 +      "//media/mojo/mojom",
++      "//ui/gfx/codec",
      ]
    }
  
---- a/chrome/browser/chrome_browser_main.cc
-+++ b/chrome/browser/chrome_browser_main.cc
+--- a/chrome/browser/chrome_browser_main.cc	2026-12-13 19:26:14.342357956 -0300
++++ b/chrome/browser/chrome_browser_main.cc	2026-12-13 19:26:14.347291626 -0300
 @@ -33,6 +33,7 @@
  #include "chrome/browser/active_use_util.h"
  #include "chrome/browser/after_startup_task_utils.h"
@@ -53,7 +54,7 @@
  }
  
 --- /dev/null
-+++ b/chrome/browser/argentum/control_bridge_extra_parts.h
++++ b/chrome/browser/argentum/control_bridge_extra_parts.h	2026-12-13 19:26:14.315240443 -0300
 @@ -0,0 +1,29 @@
 +// Copyright 2026 The Argentum Authors
 +// Use of this source code is governed by a BSD-style license that can be
@@ -85,7 +86,7 @@
 +
 +#endif  // CHROME_BROWSER_ARGENTUM_CONTROL_BRIDGE_EXTRA_PARTS_H_
 --- /dev/null
-+++ b/chrome/browser/argentum/control_bridge_extra_parts.cc
++++ b/chrome/browser/argentum/control_bridge_extra_parts.cc	2026-12-13 19:26:14.316739386 -0300
 @@ -0,0 +1,39 @@
 +// Copyright 2026 The Argentum Authors
 +// Use of this source code is governed by a BSD-style license that can be
@@ -127,7 +128,7 @@
 +
 +}  // namespace argentum
 --- /dev/null
-+++ b/chrome/browser/argentum/control_bridge.h
++++ b/chrome/browser/argentum/control_bridge.h	2026-12-13 19:26:14.318495462 -0300
 @@ -0,0 +1,94 @@
 +// Copyright 2026 The Argentum Authors
 +// Use of this source code is governed by a BSD-style license that can be
@@ -224,8 +225,8 @@
 +#endif  // CHROME_BROWSER_ARGENTUM_CONTROL_BRIDGE_H_
 +
 --- /dev/null
-+++ b/chrome/browser/argentum/control_bridge.cc
-@@ -0,0 +1,731 @@
++++ b/chrome/browser/argentum/control_bridge.cc	2026-12-13 19:26:14.319991860 -0300
+@@ -0,0 +1,853 @@
 +// Copyright 2026 The Argentum Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -240,15 +241,20 @@
 +#include <unistd.h>
 +
 +#include <algorithm>
++#include <cmath>
 +#include <cstring>
 +#include <utility>
 +
 +#include "base/base64.h"
 +#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
 +#include "base/json/json_reader.h"
 +#include "base/json/json_writer.h"
 +#include "base/logging.h"
++#include "base/strings/string_util.h"
 +#include "base/strings/utf_string_conversions.h"
++#include "base/task/bind_post_task.h"
++#include "base/task/thread_pool.h"
 +#include "base/time/time.h"
 +#include "chrome/browser/argentum/media_capture.h"
 +#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -257,16 +263,22 @@
 +#include "components/tab_groups/tab_group_color.h"
 +#include "components/tab_groups/tab_group_id.h"
 +#include "components/tab_groups/tab_group_visual_data.h"
++#include "components/viz/common/frame_sinks/copy_output_result.h"
 +#include "content/public/browser/browser_task_traits.h"
 +#include "content/public/browser/browser_thread.h"
 +#include "content/public/browser/devtools_agent_host.h"
 +#include "content/public/browser/render_frame_host.h"
 +#include "content/public/browser/render_widget_host.h"
++#include "content/public/browser/render_widget_host_view.h"
 +#include "content/public/browser/web_contents.h"
 +#include "content/public/browser/web_contents_observer.h"
 +#include "content/public/common/isolated_world_ids.h"
 +#include "mojo/public/cpp/bindings/callback_helpers.h"
++#include "skia/ext/image_operations.h"
 +#include "third_party/blink/public/common/input/web_mouse_event.h"
++#include "ui/gfx/codec/jpeg_codec.h"
++#include "ui/gfx/codec/png_codec.h"
++#include "ui/gfx/codec/webp_codec.h"
 +
 +namespace argentum {
 +
@@ -745,6 +757,117 @@
 +    rfh->ExecuteJavaScriptInIsolatedWorld(
 +        base::UTF8ToUTF16(*expr), std::move(cb),
 +        content::ISOLATED_WORLD_ID_CONTENT_END + 1);
++    return;
++  }
++
++  if (method == "page.captureScreenshot") {
++    std::string format =
++        params.FindString("format")
++            ? base::ToLowerASCII(*params.FindString("format"))
++            : "webp";
++    if (format == "jpg") {
++      format = "jpeg";
++    }
++    if (format != "webp" && format != "png" && format != "jpeg") {
++      SendError(client_fd, id, -32602, "unsupported screenshot format: " + format);
++      return;
++    }
++    const int quality = std::clamp(params.FindInt("quality").value_or(80), 1, 100);
++    const int max_w = std::max(0, params.FindInt("maxWidth").value_or(0));
++    const int max_h = std::max(0, params.FindInt("maxHeight").value_or(0));
++    const bool optimize_for_speed =
++        params.FindBool("optimizeForSpeed").value_or(false);
++
++    content::RenderWidgetHostView* view = wc->GetRenderWidgetHostView();
++    if (!view) {
++      SendError(client_fd, id, -32000, "no RenderWidgetHostView");
++      return;
++    }
++    auto capturer = std::make_unique<base::ScopedClosureRunner>(
++        wc->IncrementCapturerCount(gfx::Size(), /*stay_hidden=*/true,
++                                   /*stay_awake=*/true,
++                                   /*is_activity=*/false));
++    view->CopyFromSurface(
++        gfx::Rect(), gfx::Size(), base::Seconds(5),
++        base::BindPostTask(
++            content::GetUIThreadTaskRunner({}),
++            base::BindOnce(
++                [](ControlBridge* bridge,
++                   int cfd,
++                   int64_t req_id,
++                   std::string fmt,
++                   int qual,
++                   int max_w_px,
++                   int max_h_px,
++                   bool fast,
++                   std::unique_ptr<base::ScopedClosureRunner> cap_guard,
++                   const content::CopyFromSurfaceResult& result) {
++                  cap_guard.reset();
++                  if (!result.has_value() || result->bitmap.drawsNothing()) {
++                    bridge->SendError(cfd, req_id, -32000,
++                                      "CopyFromSurface failed");
++                    return;
++                  }
++                  SkBitmap bmp = result->bitmap;
++                  base::ThreadPool::PostTask(
++                      FROM_HERE, {base::TaskPriority::USER_VISIBLE},
++                      base::BindOnce(
++                          [](ControlBridge* br, int fd_out, int64_t rid,
++                             std::string f, int q, int mw, int mh, bool spd,
++                             SkBitmap src) {
++                            SkBitmap out = src;
++                            if ((mw > 0 && src.width() > mw) ||
++                                (mh > 0 && src.height() > mh)) {
++                              double scale = 1.0;
++                              if (mw > 0 && src.width() > mw) {
++                                scale = std::min(
++                                    scale, static_cast<double>(mw) / src.width());
++                              }
++                              if (mh > 0 && src.height() > mh) {
++                                scale = std::min(
++                                    scale,
++                                    static_cast<double>(mh) / src.height());
++                              }
++                              const int dst_w = std::max(
++                                  1, static_cast<int>(
++                                         std::lround(src.width() * scale)));
++                              const int dst_h = std::max(
++                                  1, static_cast<int>(
++                                         std::lround(src.height() * scale)));
++                              out = skia::ImageOperations::Resize(
++                                  src, skia::ImageOperations::RESIZE_GOOD,
++                                  dst_w, dst_h);
++                            }
++                            std::optional<std::vector<uint8_t>> encoded;
++                            if (f == "webp") {
++                              encoded = gfx::WebpCodec::Encode(out, q,
++                                                                spd ? 0 : -1);
++                            } else if (f == "jpeg") {
++                              encoded = gfx::JPEGCodec::Encode(out, q);
++                            } else {
++                              encoded =
++                                  spd ? gfx::PNGCodec::FastEncodeBGRASkBitmap(
++                                            out, false)
++                                      : gfx::PNGCodec::EncodeBGRASkBitmap(
++                                            out, false);
++                            }
++                            if (!encoded.has_value()) {
++                              br->SendError(fd_out, rid, -32000,
++                                            "failed to encode screenshot");
++                              return;
++                            }
++                            base::DictValue res;
++                            res.Set("data", base::Base64Encode(*encoded));
++                            res.Set("width", out.width());
++                            res.Set("height", out.height());
++                            br->SendReply(fd_out, rid,
++                                          base::Value(std::move(res)));
++                          },
++                          bridge, cfd, req_id, std::move(fmt), qual, max_w_px,
++                          max_h_px, fast, std::move(bmp)));
++                },
++                this, client_fd, id, std::move(format), quality, max_w, max_h,
++                optimize_for_speed, std::move(capturer))));
 +    return;
 +  }
 +

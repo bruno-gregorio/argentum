@@ -362,4 +362,33 @@ func TestMCP_InputSequenceWithPercentDragAndDrop(t *testing.T) {
 	if len(snap.Held) != 0 {
 		t.Fatalf("expected all keys released after sequence, got %v", snap.Held)
 	}
+
+	var fastRes, slowRes struct {
+		Steps      int     `json:"steps"`
+		DurationMs int     `json:"duration_ms"`
+		SpeedPx    float64 `json:"speed_px_per_sec"`
+	}
+	mustCallToolJSON(t, ctx, c, "drag_and_drop", map[string]any{
+		"tab_id":     tab.ID,
+		"mode":       "pointer",
+		"coord_unit": "percent",
+		"start_x":    padBox.PctX - 4,
+		"start_y":    padBox.PctY - 4,
+		"end_x":      padBox.PctX + 6,
+		"end_y":      padBox.PctY + 6,
+		"speed":      "fast",
+	}, &fastRes)
+	mustCallToolJSON(t, ctx, c, "drag_and_drop", map[string]any{
+		"tab_id":     tab.ID,
+		"mode":       "pointer",
+		"coord_unit": "percent",
+		"start_x":    padBox.PctX - 4,
+		"start_y":    padBox.PctY - 4,
+		"end_x":      padBox.PctX + 6,
+		"end_y":      padBox.PctY + 6,
+		"speed":      "slow",
+	}, &slowRes)
+	if slowRes.DurationMs <= fastRes.DurationMs || slowRes.Steps < fastRes.Steps {
+		t.Fatalf("expected slow drag (%+v) slower with >= steps than fast (%+v)", slowRes, fastRes)
+	}
 }

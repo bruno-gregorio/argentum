@@ -255,6 +255,12 @@ func TestMCP_ScreenshotResizePresets(t *testing.T) {
 	mustCallToolJSON(t, ctx, c, "tab_create", map[string]any{"url": srv.URL + "/sites/mcp/media"}, &tab)
 	mustCallToolJSON(t, ctx, c, "wait_for", map[string]any{"tab_id": tab.ID, "selector": "#anim"}, nil)
 	mustCallToolJSON(t, ctx, c, "viewport_resize", map[string]any{"tab_id": tab.ID, "width": 1280, "height": 720}, nil)
+	// Let viewport_resize's rAF-queued DOM resize event flush before attaching our guard listener.
+	time.Sleep(150 * time.Millisecond)
+	mustCallToolJSON(t, ctx, c, "eval_js", map[string]any{
+		"tab_id":     tab.ID,
+		"expression": `(() => { window.__resizeEvents = 0; window.addEventListener('resize', () => { window.__resizeEvents++; }); return window.__resizeEvents; })()`,
+	}, nil)
 
 	for _, tc := range []struct {
 		format string
@@ -264,8 +270,13 @@ func TestMCP_ScreenshotResizePresets(t *testing.T) {
 	}{
 		{"webp", "480p", 854, 480},
 		{"png", "360p", 640, 360},
+		{"jpeg", "480p", 854, 480},
 	} {
 		var meta struct {
+			Viewport struct {
+				Width  int `json:"width"`
+				Height int `json:"height"`
+			} `json:"viewport"`
 			OutputResolution struct {
 				Width  int `json:"width"`
 				Height int `json:"height"`
@@ -278,11 +289,25 @@ func TestMCP_ScreenshotResizePresets(t *testing.T) {
 			"format":     tc.format,
 			"resolution": tc.preset,
 		}, &meta)
+		if meta.Viewport.Width != 1280 || meta.Viewport.Height != 720 {
+			t.Fatalf("screenshot(%s, %s) expected unchanged viewport 1280x720, got %+v", tc.format, tc.preset, meta.Viewport)
+		}
 		if meta.OutputResolution.Width <= 0 || meta.OutputResolution.Width > tc.maxW || meta.OutputResolution.Height > tc.maxH {
 			t.Fatalf("screenshot(%s, %s) out of bounds: %+v", tc.format, tc.preset, meta)
 		}
 		if meta.ScaleX <= 0 || meta.ScaleX >= 1.0 || meta.ScaleY <= 0 || meta.ScaleY >= 1.0 {
 			t.Fatalf("screenshot(%s, %s) expected scale < 1.0, got sx=%v sy=%v", tc.format, tc.preset, meta.ScaleX, meta.ScaleY)
 		}
+	}
+
+	var resizeCount struct {
+		Value int `json:"value"`
+	}
+	mustCallToolJSON(t, ctx, c, "eval_js", map[string]any{
+		"tab_id":     tab.ID,
+		"expression": `window.__resizeEvents`,
+	}, &resizeCount)
+	if resizeCount.Value != 0 {
+		t.Fatalf("expected zero DOM resize events during post-capture screenshot scaling, got %d", resizeCount.Value)
 	}
 }
