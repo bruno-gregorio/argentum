@@ -7,8 +7,8 @@ Agent instructions for Argentum, a downstream fork of [`ungoogled-chromium`](htt
 - Never commit, merge, or cherry-pick directly onto `master` or `main` (and never bypass `.githooks/` with `--no-verify`). `master` strictly mirrors upstream `ungoogled-chromium`.
 - `main` holds strictly one squashed commit per registered feature branch above `master`, regenerated exclusively via `uv run ./scripts/rebuild_main_squash.py --restack`; develop on the owning feature branch and enable tracked hooks via `uv run ./scripts/install_git_hooks.py` (blocks direct `main`/`master` commits, cross-branch merge conflicts, and Chromium patch conflicts).
 - Keep diffs minimal and additive; prefer new files over editing upstream-owned files.
-- Do not edit upstream-owned files (`docs/*.md`, `.github/`, `CODEOWNERS`, `LICENSE`, `utils/`, `devutils/`, `patches/core/`, `patches/extra/`, `patches/upstream-fixes/`) unless explicitly requested.
-- Only `README.md` and `SUPPORT.md` intentionally override upstream root files.
+- Do not edit upstream-owned files (`docs/*.md`, `LICENSE`, `utils/`, `devutils/`, `patches/core/`, `patches/extra/`, `patches/upstream-fixes/`) unless explicitly requested.
+- `README.md`, `SUPPORT.md`, `.gitignore`, `CODEOWNERS`, and `.github/` are Argentum-owned overrides (`shell.nix` and `.requirements.txt` are intentionally removed).
 - Place Argentum docs in `docs/argentum/` and layer future patches/config additively after upstream patches.
 - Keep feature-branch commits small, atomic, and separated by concern, and register new squashable branches in `docs/argentum/rebasing.md`.
 
