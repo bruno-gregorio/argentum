@@ -14,6 +14,15 @@ from pathlib import Path
 
 EXPORT_SIZES = (16, 22, 24, 32, 48, 64, 128, 256, 512)
 ICO_SIZES = (16, 32, 48, 64, 128, 256)
+ICNS_TYPES = (
+    (16, b"icp4"),
+    (32, b"icp5"),
+    (64, b"icp6"),
+    (128, b"ic07"),
+    (256, b"ic08"),
+    (512, b"ic09"),
+    (1024, b"ic10"),
+)
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 SVG_CMD_RE = re.compile(r"[MCZ]|-?\d+(?:\.\d+)?")
@@ -344,17 +353,48 @@ def rasterize_png(backend: str, svg_path: Path, width: int, height: int, out_pat
 
 
 def build_ico(backend: str, svg_path: Path, out_ico: Path) -> None:
-    if backend != "magick":
-        raise RuntimeError("Creating multi-size .ico requires ImageMagick ('magick').")
+    """Create a multi-resolution Windows .ico file from svg_path."""
     out_ico.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
-        pngs = []
+        pngs: list[tuple[int, Path]] = []
         for size in ICO_SIZES:
             p = tmp / f"icon_{size}.png"
             rasterize_png(backend, svg_path, size, size, p)
-            pngs.append(str(p))
-        subprocess.run(["magick", *pngs, str(out_ico)], check=True)
+            pngs.append((size, p))
+        if backend == "magick":
+            subprocess.run(["magick", *(str(p) for _, p in pngs), str(out_ico)], check=True)
+            return
+
+        # Pure-Python PNG-in-ICO fallback when ImageMagick is unavailable.
+        payloads = [(size, p.read_bytes()) for size, p in pngs]
+        header = struct.pack("<HHH", 0, 1, len(payloads))
+        offset = 6 + 16 * len(payloads)
+        entries = bytearray()
+        body = bytearray()
+        for size, data in payloads:
+            dim = 0 if size >= 256 else size
+            entries.extend(struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(data), offset))
+            body.extend(data)
+            offset += len(data)
+        out_ico.write_bytes(header + bytes(entries) + bytes(body))
+
+
+def build_icns(backend: str, svg_path: Path, out_icns: Path) -> None:
+    """Create a multi-resolution macOS .icns container from svg_path without external tools."""
+    out_icns.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        chunks = bytearray()
+        for size, fourcc in ICNS_TYPES:
+            p = tmp / f"icon_{size}.png"
+            rasterize_png(backend, svg_path, size, size, p)
+            data = p.read_bytes()
+            chunks.extend(fourcc)
+            chunks.extend(struct.pack(">I", 8 + len(data)))
+            chunks.extend(data)
+        header = b"icns" + struct.pack(">I", 8 + len(chunks))
+        out_icns.write_bytes(header + bytes(chunks))
 
 
 def export_icons(backend: str, svg_path: Path, export_dir: Path, dry_run: bool) -> None:
@@ -369,11 +409,16 @@ def export_icons(backend: str, svg_path: Path, export_dir: Path, dry_run: bool) 
     out_ico = export_dir / "argentum-logo.ico"
     if dry_run:
         print(f"[dry-run] export multi-size ICO -> {out_ico}")
-    elif backend == "magick":
+    else:
         build_ico(backend, svg_path, out_ico)
         print(f"exported multi-size ICO -> {out_ico}")
+
+    out_icns = export_dir / "argentum-logo.icns"
+    if dry_run:
+        print(f"[dry-run] export multi-size ICNS -> {out_icns}")
     else:
-        print("skipping .ico export ('magick' not available)", file=sys.stderr)
+        build_icns(backend, svg_path, out_icns)
+        print(f"exported multi-size ICNS -> {out_icns}")
 
 
 def is_chromium_theme_file(path: Path, theme_root: Path) -> bool:
@@ -474,21 +519,64 @@ def apply_branding_file(src_dir: Path, dry_run: bool) -> None:
             print(f"updated BRANDING -> {branding_path}")
 
 
-def apply_linux_paths(src_dir: Path, dry_run: bool) -> None:
-    paths_file = src_dir / "chrome" / "common" / "chrome_paths_linux.cc"
-    if not paths_file.is_file():
-        print(f"warning: Linux paths file not found: {paths_file}", file=sys.stderr)
+def _replace_pairs_in_file(
+    path: Path,
+    pairs: tuple[tuple[str, str], ...],
+    dry_run: bool,
+    label: str,
+) -> None:
+    if not path.is_file():
+        print(f"warning: platform paths file not found: {path}", file=sys.stderr)
         return
 
-    text = paths_file.read_text(encoding="utf-8")
-    old = 'std::string data_dir_basename = "chromium";'
-    new = 'std::string data_dir_basename = "argentum";'
-    if old in text:
+    text = path.read_text(encoding="utf-8")
+    updated = text
+    for old, new in pairs:
+        if old in updated:
+            updated = updated.replace(old, new, 1)
+
+    if updated != text:
         if dry_run:
-            print(f"[dry-run] update profile dir -> {paths_file}")
+            print(f"[dry-run] {label} -> {path}")
         else:
-            paths_file.write_text(text.replace(old, new, 1), encoding="utf-8")
-            print(f"updated profile dir -> {paths_file}")
+            path.write_text(updated, encoding="utf-8")
+            print(f"{label} -> {path}")
+
+
+def apply_platform_paths(src_dir: Path, dry_run: bool) -> None:
+    """Update default user-data/install product directory names across Linux, macOS, and Windows."""
+    _replace_pairs_in_file(
+        src_dir / "chrome" / "common" / "chrome_paths_linux.cc",
+        (('std::string data_dir_basename = "chromium";', 'std::string data_dir_basename = "argentum";'),),
+        dry_run,
+        "update Linux profile dir",
+    )
+    _replace_pairs_in_file(
+        src_dir / "chrome" / "common" / "chrome_paths_mac.mm",
+        (('product_dir_name = "Chromium";', 'product_dir_name = "Argentum";'),),
+        dry_run,
+        "update macOS profile dir",
+    )
+    _replace_pairs_in_file(
+        src_dir / "chrome" / "install_static" / "chromium_install_modes.h",
+        (
+            ('inline constexpr wchar_t kProductPathName[] = L"Chromium";', 'inline constexpr wchar_t kProductPathName[] = L"Argentum";'),
+            ('.base_app_name = L"Chromium",', '.base_app_name = L"Argentum",'),
+            ('.base_app_id = L"Chromium",', '.base_app_id = L"Argentum",'),
+            ('.browser_prog_id_prefix = L"ChromiumHTM",', '.browser_prog_id_prefix = L"ArgentumHTM",'),
+            ('L"Chromium HTML Document",', 'L"Argentum HTML Document",'),
+            ('.direct_launch_url_scheme = "chromium",', '.direct_launch_url_scheme = "argentum",'),
+            ('.pdf_prog_id_prefix = L"ChromiumPDF",', '.pdf_prog_id_prefix = L"ArgentumPDF",'),
+            ('L"Chromium PDF Document",', 'L"Argentum PDF Document",'),
+        ),
+        dry_run,
+        "update Windows install modes",
+    )
+
+
+def apply_linux_paths(src_dir: Path, dry_run: bool) -> None:
+    """Backwards-compatible alias delegating to apply_platform_paths."""
+    apply_platform_paths(src_dir, dry_run)
 
 
 def rebrand_grd_file(grd_path: Path, dry_run: bool) -> dict[str, tuple[str, str]]:
@@ -908,7 +996,7 @@ def apply_url_scheme_branding(src_dir: Path, dry_run: bool) -> None:
 
 def apply_text_branding(src_dir: Path, dry_run: bool) -> None:
     apply_branding_file(src_dir, dry_run)
-    apply_linux_paths(src_dir, dry_run)
+    apply_platform_paths(src_dir, dry_run)
     apply_url_scheme_branding(src_dir, dry_run)
 
     for grd_rels, xtb_glob in GRIT_BUNDLES:
@@ -973,6 +1061,16 @@ def apply_to_chromium_src(
                 build_ico(backend, svg_path, win_ico)
                 print(f"replaced ICO -> {win_ico}")
             replaced += 1
+
+        for mac_name in ("app.icns", "document.icns"):
+            mac_icns = theme_root / "chromium" / "mac" / mac_name
+            if mac_icns.is_file():
+                if dry_run:
+                    print(f"[dry-run] replace ICNS -> {mac_icns}")
+                else:
+                    build_icns(backend, svg_path, mac_icns)
+                    print(f"replaced ICNS -> {mac_icns}")
+                replaced += 1
 
         product_logo_svg = theme_root / "chromium" / "product_logo.svg"
         if product_logo_svg.is_file():
