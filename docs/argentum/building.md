@@ -1,24 +1,25 @@
 # Building Argentum
 
-Argentum uses an automated, resumable 8-stage Linux build pipeline ([`scripts/build_linux.py`](../../scripts/build_linux.py)) layered on `ungoogled-chromium` inside an Ubuntu 24.04 container, producing a self-contained `.AppImage` that bundles Chromium with the static Go launcher and MCP server.
+Argentum uses a shared, resumable 8-stage Chromium build foundation ([`scripts/build_common.py`](../../scripts/build_common.py)) with platform entrypoints for Linux ([`scripts/build_linux.py`](../../scripts/build_linux.py)), macOS ([`scripts/build_macos.py`](../../scripts/build_macos.py)), and Windows ([`scripts/build_windows.py`](../../scripts/build_windows.py)) layered on `ungoogled-chromium`.
 
 ## Prerequisites
 
-- Linux `x86_64` host with Podman (recommended) or Docker (`CONTAINER_ENGINE=docker`).
-- `100+ GB` of free disk space for Chromium sources, toolchain artifacts, and `out/Default`.
-- `16+ GB` of RAM plus swap recommended for Clang/LLD linking.
-- [`uv`](https://docs.astral.sh/uv/) installed on the host when running helper or validation scripts outside the container.
+- **All platforms**: `100+ GB` of free disk space for Chromium sources, toolchain artifacts, and `out/Default`; `16+ GB` of RAM recommended for Clang/LLD linking; [`uv`](https://docs.astral.sh/uv/) and Go `1.25+`.
+- **Linux**: `x86_64` host with Podman (recommended) or Docker (`CONTAINER_ENGINE=docker`) targeting the Ubuntu 24.04 container.
+- **macOS**: Xcode Command Line Tools (`codesign`, `hdiutil`, `xcrun notarytool`) for building and optionally signing/notarizing `.dmg` bundles.
+- **Windows**: Visual Studio 2022/2026 C++ Desktop toolchain + Windows SDK (`DEPOT_TOOLS_WIN_TOOLCHAIN=0`), plus optional NSIS (`makensis`) for `-setup.exe` installers.
 
 ## Build Configuration Files
 
 - [`chromium_version.txt`](../../chromium_version.txt) — Target Chromium version.
 - [`revision.txt`](../../revision.txt) — Upstream `ungoogled-chromium` revision.
 - [`flags.gn`](../../flags.gn) — Upstream baseline GN flags.
-- [`argentum/config/flags.linux.gn`](../../argentum/config/flags.linux.gn) — Argentum Linux GN overrides (`proprietary_codecs`, Clang/LLD, PipeWire, VA-API, Rust/Crubit).
-- [`argentum/config/flags.linux.official.gn`](../../argentum/config/flags.linux.official.gn) — Official build overrides (`is_official_build=true`, `use_thin_lto=true`) appended when `--official` is passed.
-- [`argentum/patches/series`](../../argentum/patches/series) — Additive patch stack (`linux/`, `stealth/`, `foreground-tabs/`, `mcp/`) applied after upstream [`patches/series`](../../patches/series).
-- [`scripts/build_linux.py`](../../scripts/build_linux.py) — Resumable, `nice`/`ionice`-throttled 8-stage build orchestrator.
-- [`scripts/package_appimage.py`](../../scripts/package_appimage.py) — Compiles the static Go launcher/MCP server (`CGO_ENABLED=0`) and packages `out/Default` into `build/dist/`.
+- [`argentum/config/flags.common.gn`](../../argentum/config/flags.common.gn) — Shared cross-platform GN overrides (`proprietary_codecs`, Clang, `symbol_level=0`).
+- [`argentum/config/flags.linux.gn`](../../argentum/config/flags.linux.gn), [`flags.macos.gn`](../../argentum/config/flags.macos.gn), [`flags.windows.gn`](../../argentum/config/flags.windows.gn) — Platform-specific GN overrides.
+- [`argentum/config/flags.official.gn`](../../argentum/config/flags.official.gn) — Official build overrides (`is_official_build=true`, `use_thin_lto=true`) appended when `--official` is passed.
+- [`argentum/patches/series`](../../argentum/patches/series) and `argentum/patches/{linux,macos,windows}/series` — Additive cross-platform stack (`stealth/`, `foreground-tabs/`, `mcp/`) plus platform-specific stacks applied after upstream [`patches/series`](../../patches/series).
+- [`scripts/build_common.py`](../../scripts/build_common.py) — Shared resumable source fetch, patching, domain substitution, branding, GN bootstrap, and Ninja helpers.
+- [`scripts/package_appimage.py`](../../scripts/package_appimage.py), [`scripts/package_macos.py`](../../scripts/package_macos.py), [`scripts/package_windows.py`](../../scripts/package_windows.py) — Platform packagers bundling the static Go launcher (`CGO_ENABLED=0`) into `.AppImage` (optional `--gpg-key`), signed/notarized `.dmg`, and portable `.zip` / NSIS `-setup.exe`.
 
 ## Build Procedure
 
@@ -49,7 +50,14 @@ Argentum uses an automated, resumable 8-stage Linux build pipeline ([`scripts/bu
    ./scripts/container.sh appimage
    ```
 
-5. **Iterate on the Go launcher and MCP server without rebuilding Chromium**:
+5. **Build and package on macOS or Windows**:
+
+   ```sh
+   uv run ./scripts/build_macos.py --official --sign-identity "Developer ID Application: ..." --notarize
+   uv run ./scripts/build_windows.py --official --installer
+   ```
+
+6. **Iterate on the Go launcher and MCP server without rebuilding Chromium** (cross-compile checked across `linux`, `darwin`, and `windows` in CI):
 
    ```sh
    cd argentum/go && go test -count=1 ./internal/... ./cmd/...
