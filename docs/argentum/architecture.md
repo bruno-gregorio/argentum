@@ -13,6 +13,8 @@ Argentum layers downstream changes onto [`ungoogled-chromium`](https://github.co
 
 Query [rebasing.md](rebasing.md) for the `master`/`main` branching model, syncing with upstream, and resolving conflicts on intentional root overrides.
 
-## Inherited Build & Patch Pipeline
+## Layered Build, Patch & Runtime Pipeline
 
-Argentum uses `ungoogled-chromium`'s binary pruning, GNU Quilt patch series ([`patches/series`](../../patches/series)), domain substitution, and GN/Ninja pipeline unchanged. Query [Upstream Design](../design.md) for config schemas, source file processors, and patch category definitions.
+1. **Upstream `ungoogled-chromium` foundation**: Applies binary pruning ([`pruning.list`](../../pruning.list)), upstream GNU Quilt patches ([`patches/series`](../../patches/series)), and domain substitution ([`domain_substitution.list`](../../domain_substitution.list), [`domain_regex.list`](../../domain_regex.list)). Query [Upstream Design](../design.md) for upstream config schemas and processor details.
+2. **Argentum additive Chromium layer**: Applies [`argentum/patches/series`](../../argentum/patches/series) (`linux/`, `stealth/`, `foreground-tabs/`, and `mcp/`) after upstream patches, merges Linux GN flags ([`argentum/config/`](../../argentum/config/)), and injects Argentum branding via [`scripts/apply_branding.py`](../../scripts/apply_branding.py). Query [building.md](building.md) for the automated 8-stage pipeline.
+3. **Static Go launcher & in-process C++ runtime**: [`scripts/package_appimage.py`](../../scripts/package_appimage.py) bundles the `CGO_ENABLED=0` Go binary ([`argentum/go/cmd/argentum/`](../../argentum/go/cmd/argentum/)) as the AppImage entrypoint, which synthesizes `ARGENTUM_CONFIG`, launches the bundled MCP `2025-03-26` server, and bridges to Chromium via `ARGENTUM_CDP_PIPE=1` and the `ControlBridge` Unix socket (`ARGENTUM_CONTROL_SOCKET`). Query [stealth.md](stealth.md), [foreground-tabs.md](foreground-tabs.md), and [mcp.md](mcp.md) for subsystem details.

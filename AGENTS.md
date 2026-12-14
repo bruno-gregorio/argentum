@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Agent instructions for Argentum, a downstream fork of [`ungoogled-chromium`](https://github.com/ungoogled-software/ungoogled-chromium).
+Agent instructions for Argentum, an AI-agent-native, stealth-hardened Chromium fork layered on [`ungoogled-chromium`](https://github.com/ungoogled-software/ungoogled-chromium).
 
 ## Rebase-First Rules
 
@@ -24,7 +24,7 @@ Agent instructions for Argentum, a downstream fork of [`ungoogled-chromium`](htt
 
 ## Architecture & Ownership
 
-Query [docs/argentum/architecture.md](docs/argentum/architecture.md) for the full file-ownership boundary between Argentum and upstream paths and the inherited pipeline reference.
+Query [docs/argentum/architecture.md](docs/argentum/architecture.md) for the full file-ownership boundary between Argentum and upstream paths and the layered build/runtime pipeline.
 
 ## Upstream Rebasing
 
@@ -34,9 +34,25 @@ Query [docs/argentum/rebasing.md](docs/argentum/rebasing.md) for the `master`/`m
 
 Query [docs/argentum/contributing.md](docs/argentum/contributing.md) for local validation commands (`validate_config.py`, `check_all_code.sh`, `validate_patches.py`) and PR/branch conventions.
 
+## Building
+
+Query [docs/argentum/building.md](docs/argentum/building.md) for the automated 8-stage Linux build pipeline, GN configs, and AppImage packaging.
+
 ## Build Environment
 
 Query [docs/argentum/environment.md](docs/argentum/environment.md) for `uv` usage, the Podman Ubuntu 24.04 build container (`Containerfile`, `scripts/container.sh`), and AppImage packaging (`scripts/package_appimage.py`).
+
+## Bundled MCP Server
+
+Query [docs/argentum/mcp.md](docs/argentum/mcp.md) for the pure-Go MCP server, C++ `ControlBridge`, CLI flags, on-demand Viz/Audio streaming, and E2E verification.
+
+## Stealth & Fingerprint Masking
+
+Query [docs/argentum/stealth.md](docs/argentum/stealth.md) for the `ARGENTUM_CONFIG` contract, Go launcher profile/GeoIP flags, and mock detection TDD workflow.
+
+## Foreground Tabs & Focus Isolation
+
+Query [docs/argentum/foreground-tabs.md](docs/argentum/foreground-tabs.md) for always-foreground tab patches, OS focus-stealing prevention, and operational trade-offs.
 
 ## Branding
 
