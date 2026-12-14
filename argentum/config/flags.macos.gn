@@ -1,0 +1,2 @@
+use_lld=true
+enable_stripping=true
