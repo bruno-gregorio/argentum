@@ -34,6 +34,40 @@
      ]
    }
  
+@@ -1733,8 +1745,9 @@
+     ]
+ 
+     libs = [
+       "secur32.lib",
++      "ws2_32.lib",
+ 
+       # Needed for _variant_t used in browser_dm_token_storage_win.cc
+       "comsuppw.lib",
+     ]
+--- a/content/browser/devtools/devtools_agent_host_impl.cc
++++ b/content/browser/devtools/devtools_agent_host_impl.cc
+@@ -8,6 +8,7 @@
+ #include <vector>
+ 
+ #include "base/command_line.h"
++#include "base/environment.h"
+ #include "base/functional/bind.h"
+ #include "base/memory/ref_counted_memory.h"
+ #include "base/no_destructor.h"
+@@ -224,7 +225,13 @@
+ #if BUILDFLAG(IS_WIN)
+   std::string io_pipes =
+       base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+           switches::kRemoteDebuggingIoPipes);
++  if (io_pipes.empty()) {
++    if (auto env_pipes =
++            base::Environment::Create()->GetVar("ARGENTUM_CDP_PIPE_HANDLES")) {
++      io_pipes = *env_pipes;
++    }
++  }
+   if (!io_pipes.empty() && !AdoptPipes(io_pipes, read_fd, write_fd)) {
+     std::move(on_disconnect).Run();
+     return;
 --- a/chrome/browser/chrome_browser_main.cc	2026-12-13 19:26:14.342357956 -0300
 +++ b/chrome/browser/chrome_browser_main.cc	2026-12-13 19:26:14.347291626 -0300
 @@ -33,6 +33,7 @@
@@ -87,33 +121,47 @@
 +#endif  // CHROME_BROWSER_ARGENTUM_CONTROL_BRIDGE_EXTRA_PARTS_H_
 --- /dev/null
 +++ b/chrome/browser/argentum/control_bridge_extra_parts.cc	2026-12-13 19:26:14.316739386 -0300
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,53 @@
 +// Copyright 2026 The Argentum Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "chrome/browser/argentum/control_bridge_extra_parts.h"
 +
-+#include <cstdlib>
++#include <memory>
++#include <optional>
 +#include <string>
 +
++#include "base/environment.h"
 +#include "base/functional/callback_helpers.h"
++#include "build/build_config.h"
 +#include "chrome/browser/argentum/control_bridge.h"
 +#include "content/public/browser/devtools_agent_host.h"
 +
 +namespace argentum {
 +
 +void ControlBridgeExtraParts::PreMainMessageLoopRun() {
-+  if (const char* cdp_pipe = std::getenv("ARGENTUM_CDP_PIPE")) {
-+    if (std::string(cdp_pipe) == "1") {
-+      content::DevToolsAgentHost::StartRemoteDebuggingPipeHandler(
-+          base::DoNothing());
-+      cdp_pipe_started_ = true;
++  std::unique_ptr<base::Environment> env = base::Environment::Create();
++  bool start_pipe = false;
++  if (std::optional<std::string> cdp_pipe = env->GetVar("ARGENTUM_CDP_PIPE")) {
++    start_pipe = (*cdp_pipe == "1");
++  }
++#if BUILDFLAG(IS_WIN)
++  if (!start_pipe) {
++    if (std::optional<std::string> win_pipes =
++            env->GetVar("ARGENTUM_CDP_PIPE_HANDLES")) {
++      start_pipe = !win_pipes->empty();
 +    }
 +  }
-+  if (const char* sock = std::getenv("ARGENTUM_CONTROL_SOCKET")) {
-+    if (sock[0] != '\0') {
-+      ControlBridge::GetInstance()->Start(sock);
++#endif
++  if (start_pipe) {
++    content::DevToolsAgentHost::StartRemoteDebuggingPipeHandler(
++        base::DoNothing());
++    cdp_pipe_started_ = true;
++  }
++  if (std::optional<std::string> sock = env->GetVar("ARGENTUM_CONTROL_SOCKET")) {
++    if (!sock->empty()) {
++      ControlBridge::GetInstance()->Start(*sock);
 +    }
 +  }
 +}
@@ -129,7 +177,7 @@
 +}  // namespace argentum
 --- /dev/null
 +++ b/chrome/browser/argentum/control_bridge.h	2026-12-13 19:26:14.318495462 -0300
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,108 @@
 +// Copyright 2026 The Argentum Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -137,6 +185,7 @@
 +#ifndef CHROME_BROWSER_ARGENTUM_CONTROL_BRIDGE_H_
 +#define CHROME_BROWSER_ARGENTUM_CONTROL_BRIDGE_H_
 +
++#include <atomic>
 +#include <cstdint>
 +#include <map>
 +#include <memory>
@@ -148,12 +197,21 @@
 +#include "base/synchronization/lock.h"
 +#include "base/threading/simple_thread.h"
 +#include "base/values.h"
++#include "build/build_config.h"
 +
 +namespace content {
 +class WebContents;
 +}
 +
 +namespace argentum {
++
++#if BUILDFLAG(IS_WIN)
++using SocketHandle = uintptr_t;
++inline constexpr SocketHandle kInvalidSocket = ~uintptr_t{0};
++#else
++using SocketHandle = int;
++inline constexpr SocketHandle kInvalidSocket = -1;
++#endif
 +
 +class VizVideoSession;
 +class TabAudioSession;
@@ -186,31 +244,35 @@
 +  // base::DelegateSimpleThread::Delegate:
 +  void Run() override;
 +
-+  void HandleIncomingLine(int client_fd, const std::string& line);
-+  void DispatchOnUIThread(int client_fd,
++  void HandleIncomingLine(SocketHandle client_fd, const std::string& line);
++  void DispatchOnUIThread(SocketHandle client_fd,
 +                          int64_t id,
 +                          const std::string& method,
 +                          base::DictValue params);
 +
-+  void SendReply(int client_fd, int64_t id, base::Value result);
-+  void SendError(int client_fd,
++  void SendReply(SocketHandle client_fd, int64_t id, base::Value result);
++  void SendError(SocketHandle client_fd,
 +                 int64_t id,
 +                 int code,
 +                 const std::string& message);
-+  void WriteLineToClient(int client_fd, const std::string& line);
++  void WriteLineToClient(SocketHandle client_fd, const std::string& line);
 +
 +  void EnsureObserved(content::WebContents* wc, const std::string& target_id);
 +  content::WebContents* FindWebContentsByTargetId(const std::string& target_id);
 +
 +  // Thread-safe socket state.
 +  std::string socket_path_;
-+  int listen_fd_ = -1;
++  SocketHandle listen_fd_ = kInvalidSocket;
++#if BUILDFLAG(IS_WIN)
++  bool wsa_initialized_ = false;
++#else
 +  int wake_pipe_[2] = {-1, -1};
-+  bool running_ = false;
++#endif
++  std::atomic<bool> running_{false};
 +  std::unique_ptr<base::DelegateSimpleThread> io_thread_;
 +
 +  base::Lock clients_mu_;
-+  std::vector<int> client_fds_;
++  std::vector<SocketHandle> client_fds_;
 +
 +  // UI-thread-only state.
 +  std::map<std::string, std::unique_ptr<VizVideoSession>> video_sessions_;
@@ -226,19 +288,25 @@
 +
 --- /dev/null
 +++ b/chrome/browser/argentum/control_bridge.cc	2026-12-13 19:26:14.319991860 -0300
-@@ -0,0 +1,853 @@
+@@ -0,0 +1,1070 @@
 +// Copyright 2026 The Argentum Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "chrome/browser/argentum/control_bridge.h"
 +
++#if BUILDFLAG(IS_WIN)
++#include <winsock2.h>
++#include <afunix.h>
++#include <windows.h>
++#else
 +#include <errno.h>
 +#include <fcntl.h>
 +#include <poll.h>
 +#include <sys/socket.h>
 +#include <sys/un.h>
 +#include <unistd.h>
++#endif
 +
 +#include <algorithm>
 +#include <cmath>
@@ -296,11 +364,71 @@
 +  return tab_groups::TabGroupColorId::kGrey;
 +}
 +
-+bool WriteAll(int fd, const char* data, size_t len) {
++void CloseSocketHandle(SocketHandle fd) {
++  if (fd == kInvalidSocket) {
++    return;
++  }
++#if BUILDFLAG(IS_WIN)
++  closesocket(static_cast<SOCKET>(fd));
++#else
++  close(fd);
++#endif
++}
++
++#if BUILDFLAG(IS_WIN)
++bool SetNonBlocking(SOCKET s) {
++  u_long mode = 1;
++  return ioctlsocket(s, FIONBIO, &mode) == 0;
++}
++
++bool WriteAll(SocketHandle fd, const char* data, size_t len) {
++  SOCKET sock = static_cast<SOCKET>(fd);
 +  size_t off = 0;
 +  int eagain_retries = 0;
 +  while (off < len) {
-+    ssize_t n = send(fd, data + off, len - off, MSG_NOSIGNAL);
++    int chunk = static_cast<int>(std::min<size_t>(len - off, 64 * 1024));
++    int n = send(sock, data + off, chunk, 0);
++    if (n == SOCKET_ERROR) {
++      int err = WSAGetLastError();
++      if (err == WSAEINTR) {
++        continue;
++      }
++      if (err == WSAEWOULDBLOCK && eagain_retries < 20) {
++        ++eagain_retries;
++        WSAPOLLFD pfd{sock, POLLWRNORM, 0};
++        WSAPoll(&pfd, 1, 50);
++        continue;
++      }
++      return false;
++    }
++    eagain_retries = 0;
++    off += static_cast<size_t>(n);
++  }
++  return true;
++}
++#else
++bool SetNonBlockingAndCloexec(int fd) {
++  int fl = fcntl(fd, F_GETFL, 0);
++  if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) {
++    return false;
++  }
++  int fd_flags = fcntl(fd, F_GETFD, 0);
++  if (fd_flags < 0 || fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC) < 0) {
++    return false;
++  }
++  return true;
++}
++
++bool WriteAll(SocketHandle fd, const char* data, size_t len) {
++  size_t off = 0;
++  int eagain_retries = 0;
++  while (off < len) {
++#if BUILDFLAG(IS_APPLE)
++    constexpr int kSendFlags = 0;
++#else
++    constexpr int kSendFlags = MSG_NOSIGNAL;
++#endif
++    ssize_t n = send(fd, data + off, len - off, kSendFlags);
 +    if (n < 0) {
 +      if (errno == EINTR) {
 +        continue;
@@ -318,6 +446,7 @@
 +  }
 +  return true;
 +}
++#endif
 +
 +}  // namespace
 +
@@ -361,15 +490,64 @@
 +ControlBridge::~ControlBridge() = default;
 +
 +void ControlBridge::Start(const std::string& socket_path) {
-+  if (running_ || socket_path.empty()) {
++  if (running_.load() || socket_path.empty()) {
 +    return;
 +  }
 +  socket_path_ = socket_path;
++#if BUILDFLAG(IS_WIN)
++  WSADATA wsa_data{};
++  if (WSAStartup(MAKEWORD(2, 2), &wsa_data) != 0) {
++    LOG(ERROR) << "Argentum ControlBridge: WSAStartup failed";
++    return;
++  }
++  wsa_initialized_ = true;
++  DeleteFileW(base::UTF8ToWide(socket_path_).c_str());
++
++  SOCKET sock = socket(AF_UNIX, SOCK_STREAM, 0);
++  if (sock == INVALID_SOCKET) {
++    LOG(ERROR) << "Argentum ControlBridge: socket() failed: "
++               << WSAGetLastError();
++    WSACleanup();
++    wsa_initialized_ = false;
++    return;
++  }
++  SetNonBlocking(sock);
++
++  SOCKADDR_UN addr{};
++  addr.sun_family = AF_UNIX;
++  if (socket_path_.size() >= sizeof(addr.sun_path)) {
++    LOG(ERROR) << "Argentum ControlBridge: socket path too long: "
++               << socket_path_;
++    closesocket(sock);
++    WSACleanup();
++    wsa_initialized_ = false;
++    return;
++  }
++  std::memcpy(addr.sun_path, socket_path_.c_str(), socket_path_.size());
++
++  if (bind(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) ==
++          SOCKET_ERROR ||
++      listen(sock, 16) == SOCKET_ERROR) {
++    LOG(ERROR) << "Argentum ControlBridge: bind/listen failed: "
++               << WSAGetLastError();
++    closesocket(sock);
++    WSACleanup();
++    wsa_initialized_ = false;
++    return;
++  }
++  listen_fd_ = static_cast<SocketHandle>(sock);
++#else
 +  unlink(socket_path_.c_str());
 +
-+  listen_fd_ = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++  listen_fd_ = socket(AF_UNIX, SOCK_STREAM, 0);
 +  if (listen_fd_ < 0) {
 +    LOG(ERROR) << "Argentum ControlBridge: socket() failed: " << errno;
++    return;
++  }
++  if (!SetNonBlockingAndCloexec(listen_fd_)) {
++    LOG(ERROR) << "Argentum ControlBridge: fcntl() failed: " << errno;
++    close(listen_fd_);
++    listen_fd_ = kInvalidSocket;
 +    return;
 +  }
 +
@@ -379,7 +557,7 @@
 +    LOG(ERROR) << "Argentum ControlBridge: socket path too long: "
 +               << socket_path_;
 +    close(listen_fd_);
-+    listen_fd_ = -1;
++    listen_fd_ = kInvalidSocket;
 +    return;
 +  }
 +  std::memcpy(addr.sun_path, socket_path_.c_str(), socket_path_.size());
@@ -388,31 +566,42 @@
 +      listen(listen_fd_, 16) < 0) {
 +    LOG(ERROR) << "Argentum ControlBridge: bind/listen failed: " << errno;
 +    close(listen_fd_);
-+    listen_fd_ = -1;
++    listen_fd_ = kInvalidSocket;
 +    return;
 +  }
 +
-+  if (pipe2(wake_pipe_, O_NONBLOCK | O_CLOEXEC) < 0) {
++  if (pipe(wake_pipe_) < 0 || !SetNonBlockingAndCloexec(wake_pipe_[0]) ||
++      !SetNonBlockingAndCloexec(wake_pipe_[1])) {
 +    close(listen_fd_);
-+    listen_fd_ = -1;
++    listen_fd_ = kInvalidSocket;
++    if (wake_pipe_[0] >= 0) {
++      close(wake_pipe_[0]);
++      wake_pipe_[0] = -1;
++    }
++    if (wake_pipe_[1] >= 0) {
++      close(wake_pipe_[1]);
++      wake_pipe_[1] = -1;
++    }
 +    return;
 +  }
++#endif
 +
-+  running_ = true;
++  running_.store(true);
 +  io_thread_ = std::make_unique<base::DelegateSimpleThread>(
 +      this, "ArgentumControlBridgeIO");
 +  io_thread_->Start();
 +}
 +
 +void ControlBridge::Stop() {
-+  if (!running_) {
++  if (!running_.exchange(false)) {
 +    return;
 +  }
-+  running_ = false;
++#if !BUILDFLAG(IS_WIN)
 +  if (wake_pipe_[1] >= 0) {
 +    const char b = 1;
 +    (void)write(wake_pipe_[1], &b, 1);
 +  }
++#endif
 +  if (io_thread_) {
 +    io_thread_->Join();
 +    io_thread_.reset();
@@ -437,15 +626,22 @@
 +
 +  {
 +    base::AutoLock lock(clients_mu_);
-+    for (int fd : client_fds_) {
-+      close(fd);
++    for (SocketHandle fd : client_fds_) {
++      CloseSocketHandle(fd);
 +    }
 +    client_fds_.clear();
 +  }
-+  if (listen_fd_ >= 0) {
-+    close(listen_fd_);
-+    listen_fd_ = -1;
++  CloseSocketHandle(listen_fd_);
++  listen_fd_ = kInvalidSocket;
++#if BUILDFLAG(IS_WIN)
++  if (!socket_path_.empty()) {
++    DeleteFileW(base::UTF8ToWide(socket_path_).c_str());
 +  }
++  if (wsa_initialized_) {
++    WSACleanup();
++    wsa_initialized_ = false;
++  }
++#else
 +  if (wake_pipe_[0] >= 0) {
 +    close(wake_pipe_[0]);
 +    wake_pipe_[0] = -1;
@@ -457,22 +653,96 @@
 +  if (!socket_path_.empty()) {
 +    unlink(socket_path_.c_str());
 +  }
++#endif
 +}
 +
 +void ControlBridge::Run() {
-+  std::map<int, std::string> rx_buffers;
++  std::map<SocketHandle, std::string> rx_buffers;
 +
-+  while (running_) {
-+    std::vector<pollfd> pfds;
-+    pfds.push_back({wake_pipe_[0], POLLIN, 0});
-+    pfds.push_back({listen_fd_, POLLIN, 0});
++  while (running_.load()) {
++#if BUILDFLAG(IS_WIN)
++    std::vector<WSAPOLLFD> pfds;
++    pfds.push_back({static_cast<SOCKET>(listen_fd_), POLLRDNORM, 0});
 +
-+    std::vector<int> fds;
++    std::vector<SocketHandle> fds;
 +    {
 +      base::AutoLock lock(clients_mu_);
 +      fds = client_fds_;
 +    }
-+    for (int cfd : fds) {
++    for (SocketHandle cfd : fds) {
++      pfds.push_back({static_cast<SOCKET>(cfd), POLLRDNORM, 0});
++    }
++
++    int rc = WSAPoll(pfds.data(), static_cast<ULONG>(pfds.size()), 50);
++    if (rc <= 0 || !running_.load()) {
++      continue;
++    }
++
++    if (pfds[0].revents & POLLRDNORM) {
++      while (true) {
++        SOCKET csock = accept(static_cast<SOCKET>(listen_fd_), nullptr, nullptr);
++        if (csock == INVALID_SOCKET) {
++          break;
++        }
++        SetNonBlocking(csock);
++        base::AutoLock lock(clients_mu_);
++        client_fds_.push_back(static_cast<SocketHandle>(csock));
++      }
++    }
++
++    for (size_t i = 1; i < pfds.size(); ++i) {
++      SocketHandle cfd = static_cast<SocketHandle>(pfds[i].fd);
++      if (!(pfds[i].revents & (POLLRDNORM | POLLHUP | POLLERR))) {
++        continue;
++      }
++      bool dead = false;
++      char buf[8192];
++      while (true) {
++        int n = recv(static_cast<SOCKET>(cfd), buf, sizeof(buf), 0);
++        if (n > 0) {
++          std::string& acc = rx_buffers[cfd];
++          acc.append(buf, static_cast<size_t>(n));
++          size_t pos = 0;
++          while ((pos = acc.find('\n')) != std::string::npos) {
++            std::string line = acc.substr(0, pos);
++            acc.erase(0, pos + 1);
++            if (!line.empty()) {
++              HandleIncomingLine(cfd, line);
++            }
++          }
++        } else if (n == 0) {
++          dead = true;
++          break;
++        } else {
++          int err = WSAGetLastError();
++          if (err == WSAEWOULDBLOCK) {
++            break;
++          }
++          if (err == WSAEINTR) {
++            continue;
++          }
++          dead = true;
++          break;
++        }
++      }
++      if (dead) {
++        rx_buffers.erase(cfd);
++        base::AutoLock lock(clients_mu_);
++        std::erase(client_fds_, cfd);
++        CloseSocketHandle(cfd);
++      }
++    }
++#else
++    std::vector<pollfd> pfds;
++    pfds.push_back({wake_pipe_[0], POLLIN, 0});
++    pfds.push_back({listen_fd_, POLLIN, 0});
++
++    std::vector<SocketHandle> fds;
++    {
++      base::AutoLock lock(clients_mu_);
++      fds = client_fds_;
++    }
++    for (SocketHandle cfd : fds) {
 +      pfds.push_back({cfd, POLLIN, 0});
 +    }
 +
@@ -485,28 +755,32 @@
 +      char drain[64];
 +      while (read(wake_pipe_[0], drain, sizeof(drain)) > 0) {
 +      }
-+      if (!running_) {
++      if (!running_.load()) {
 +        break;
 +      }
 +    }
 +
 +    if (pfds[1].revents & POLLIN) {
 +      while (true) {
-+        int cfd = accept4(listen_fd_, nullptr, nullptr, SOCK_CLOEXEC);
++        int cfd = accept(listen_fd_, nullptr, nullptr);
 +        if (cfd < 0) {
 +          break;
 +        }
-+        int flags = fcntl(cfd, F_GETFL, 0);
-+        if (flags >= 0) {
-+          fcntl(cfd, F_SETFL, flags | O_NONBLOCK);
++        if (!SetNonBlockingAndCloexec(cfd)) {
++          close(cfd);
++          continue;
 +        }
++#if BUILDFLAG(IS_APPLE)
++        int one = 1;
++        setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
++#endif
 +        base::AutoLock lock(clients_mu_);
 +        client_fds_.push_back(cfd);
 +      }
 +    }
 +
 +    for (size_t i = 2; i < pfds.size(); ++i) {
-+      int cfd = pfds[i].fd;
++      SocketHandle cfd = pfds[i].fd;
 +      if (!(pfds[i].revents & (POLLIN | POLLHUP | POLLERR))) {
 +        continue;
 +      }
@@ -543,13 +817,15 @@
 +        rx_buffers.erase(cfd);
 +        base::AutoLock lock(clients_mu_);
 +        std::erase(client_fds_, cfd);
-+        close(cfd);
++        CloseSocketHandle(cfd);
 +      }
 +    }
++#endif
 +  }
 +}
 +
-+void ControlBridge::HandleIncomingLine(int client_fd, const std::string& line) {
++void ControlBridge::HandleIncomingLine(SocketHandle client_fd,
++                                       const std::string& line) {
 +  std::optional<base::DictValue> parsed =
 +      base::JSONReader::ReadDict(line, base::JSON_PARSE_RFC);
 +  if (!parsed.has_value()) {
@@ -573,7 +849,7 @@
 +                     client_fd, id, *method, std::move(params)));
 +}
 +
-+void ControlBridge::DispatchOnUIThread(int client_fd,
++void ControlBridge::DispatchOnUIThread(SocketHandle client_fd,
 +                                       int64_t id,
 +                                       const std::string& method,
 +                                       base::DictValue params) {
@@ -1039,12 +1315,14 @@
 +  json->push_back('\n');
 +
 +  base::AutoLock lock(clients_mu_);
-+  for (int fd : client_fds_) {
++  for (SocketHandle fd : client_fds_) {
 +    WriteAll(fd, json->data(), json->size());
 +  }
 +}
 +
-+void ControlBridge::SendReply(int client_fd, int64_t id, base::Value result) {
++void ControlBridge::SendReply(SocketHandle client_fd,
++                              int64_t id,
++                              base::Value result) {
 +  base::DictValue msg;
 +  msg.Set("id", static_cast<int>(id));
 +  msg.Set("result", std::move(result));
@@ -1054,7 +1332,7 @@
 +  }
 +}
 +
-+void ControlBridge::SendError(int client_fd,
++void ControlBridge::SendError(SocketHandle client_fd,
 +                              int64_t id,
 +                              int code,
 +                              const std::string& message) {
@@ -1070,7 +1348,8 @@
 +  }
 +}
 +
-+void ControlBridge::WriteLineToClient(int client_fd, const std::string& line) {
++void ControlBridge::WriteLineToClient(SocketHandle client_fd,
++                                      const std::string& line) {
 +  base::AutoLock lock(clients_mu_);
 +  if (std::find(client_fds_.begin(), client_fds_.end(), client_fd) ==
 +      client_fds_.end()) {
