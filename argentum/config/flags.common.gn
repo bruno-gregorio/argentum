@@ -1,0 +1,10 @@
+is_debug=false
+is_official_build=false
+use_thin_lto=false
+symbol_level=0
+blink_symbol_level=0
+blink_enable_generated_code_formatting=false
+ffmpeg_branding="Chrome"
+proprietary_codecs=true
+fatal_linker_warnings=false
+is_clang=true

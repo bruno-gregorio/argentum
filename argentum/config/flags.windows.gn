@@ -1,0 +1,2 @@
+use_lld=true
+is_component_build=false
