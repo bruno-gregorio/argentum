@@ -176,6 +176,7 @@ def run_appimagetool(
     output_path: Path,
     arch: str,
     runtime_file: Path | None = None,
+    gpg_key: str | None = None,
 ) -> None:
     appimagetool = shutil.which("appimagetool")
     if not appimagetool:
@@ -196,6 +197,8 @@ def run_appimagetool(
             selected_runtime = baked
     if selected_runtime is not None:
         cmd.extend(["--runtime-file", str(selected_runtime)])
+    if gpg_key:
+        cmd.extend(["-s", "--sign-key", gpg_key])
     cmd.extend([str(appdir), str(output_path)])
 
     subprocess.run(cmd, env=env, check=True)
@@ -245,6 +248,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Preserve staged AppDir when --work-dir is provided",
     )
+    parser.add_argument(
+        "--gpg-key",
+        default=None,
+        help="Optional GPG key ID/fingerprint used by appimagetool (-s --sign-key)",
+    )
     return parser.parse_args()
 
 
@@ -270,14 +278,14 @@ def main() -> int:
         work_dir.mkdir(parents=True, exist_ok=True)
         appdir = work_dir / "Argentum.AppDir"
         stage_appdir(appdir, build_dir, svg_path)
-        run_appimagetool(appdir, output_path, args.arch, runtime_file)
+        run_appimagetool(appdir, output_path, args.arch, runtime_file, args.gpg_key)
         if not args.keep_appdir:
             shutil.rmtree(appdir, ignore_errors=True)
     else:
         with tempfile.TemporaryDirectory(prefix="argentum-appdir-") as tmpdir:
             appdir = Path(tmpdir) / "Argentum.AppDir"
             stage_appdir(appdir, build_dir, svg_path)
-            run_appimagetool(appdir, output_path, args.arch, runtime_file)
+            run_appimagetool(appdir, output_path, args.arch, runtime_file, args.gpg_key)
 
     size_mb = output_path.stat().st_size / (1024 * 1024)
     print(f"created {output_path} ({size_mb:.2f} MiB)")
