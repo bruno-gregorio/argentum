@@ -48,7 +48,15 @@ jobs:
 
       - name: Validate Argentum scripts and branding SVG
         run: |
-          uv run python -m py_compile scripts/apply_branding.py scripts/package_appimage.py scripts/build_linux.py
+          uv run python -m py_compile \
+            scripts/apply_branding.py \
+            scripts/build_common.py \
+            scripts/build_linux.py \
+            scripts/build_macos.py \
+            scripts/build_windows.py \
+            scripts/package_appimage.py \
+            scripts/package_macos.py \
+            scripts/package_windows.py
           bash -n scripts/container.sh
           uv run python -c "import xml.etree.ElementTree as ET; ET.parse('assets/branding/argentum-logo.svg')"
 
@@ -71,16 +79,78 @@ jobs:
           uv run python -c "
           from pathlib import Path
           patches_dir = Path('argentum/patches')
-          series = [
-              line.split('#', 1)[0].strip()
-              for line in (patches_dir / 'series').read_text(encoding='utf-8').splitlines()
-              if line.split('#', 1)[0].strip()
-          ]
-          assert len(series) == len(set(series)), 'Duplicate entries in argentum/patches/series'
-          for rel in series:
-              assert (patches_dir / rel).is_file(), f'Missing patch in series: {rel}'
+          series_files = [patches_dir / 'series'] + [patches_dir / os_name / 'series' for os_name in ('linux', 'macos', 'windows')]
+          all_referenced = set()
+          for sfile in series_files:
+              assert sfile.is_file(), f'Missing series file: {sfile}'
+              base = sfile.parent
+              entries = [
+                  line.split('#', 1)[0].strip()
+                  for line in sfile.read_text(encoding='utf-8').splitlines()
+                  if line.split('#', 1)[0].strip()
+              ]
+              assert len(entries) == len(set(entries)), f'Duplicate entries in {sfile}'
+              for rel in entries:
+                  target = base / rel
+                  assert target.is_file(), f'Missing patch in {sfile}: {rel}'
+                  rel_from_root = target.relative_to(patches_dir).as_posix()
+                  assert rel_from_root not in all_referenced, f'Patch referenced twice across series: {rel_from_root}'
+                  all_referenced.add(rel_from_root)
           on_disk = {p.relative_to(patches_dir).as_posix() for p in patches_dir.rglob('*.patch')}
-          unused = sorted(on_disk - set(series))
+          unused = sorted(on_disk - all_referenced)
           assert not unused, f'Unused patches under argentum/patches/: {unused}'
-          print(f'Verified {len(series)} Argentum patches in series.')
+          print(f'Verified {len(all_referenced)} Argentum patches across {len(series_files)} series files.')
           "
+
+  go-cross-platform:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Check for Go workspace
+        id: check-go
+        shell: bash
+        run: |
+          if [ -f argentum/go/go.mod ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Go
+        if: steps.check-go.outputs.exists == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache-dependency-path: argentum/go/go.mod
+
+      - name: Run Go unit tests on ${{ matrix.os }}
+        if: steps.check-go.outputs.exists == 'true'
+        shell: bash
+        run: |
+          cd argentum/go
+          go test -count=1 ./internal/... ./cmd/...
+
+      - name: Cross-compile Go launcher, packages, and E2E tests
+        if: steps.check-go.outputs.exists == 'true' && matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          cd argentum/go
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            echo "Building $os/$arch..."
+            GOOS="$os" GOARCH="$arch" go build ./cmd/... ./internal/...
+          done
+          for os in linux darwin windows; do
+            echo "Compile-checking E2E suite for $os/amd64..."
+            GOOS="$os" GOARCH=amd64 go test -c -o "/tmp/argentum-e2e-${os}.test" ./e2e
+            rm -f "/tmp/argentum-e2e-${os}.test"
+          done

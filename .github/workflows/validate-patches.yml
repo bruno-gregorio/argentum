@@ -82,4 +82,14 @@ jobs:
         run: uv run ./devutils/check_files_exist.py chromium_src pruning.list domain_substitution.list
 
       - name: Verify upstream and Argentum patch application
-        run: uv run ./utils/patches.py apply chromium_src patches argentum/patches
+        run: |
+          uv run ./utils/patches.py apply chromium_src patches argentum/patches argentum/patches/linux
+          uv run python -c "
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, 'utils')
+          from _common import parse_series
+          for os_name in ('macos', 'windows'):
+              entries = list(parse_series(Path('argentum/patches') / os_name / 'series'))
+              print(f'Verified {os_name}/series ({len(entries)} entries)')
+          "
