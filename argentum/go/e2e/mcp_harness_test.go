@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -31,7 +32,11 @@ func resolveArgentumLauncherBinary(t *testing.T) string {
 			buildArgentumErr = err
 			return
 		}
-		outBin := filepath.Join(tmpDir, "argentum")
+		binName := "argentum"
+		if runtime.GOOS == "windows" {
+			binName = "argentum.exe"
+		}
+		outBin := filepath.Join(tmpDir, binName)
 		cmd := exec.Command("go", "build", "-o", outBin, "./cmd/argentum")
 		cmd.Dir = goDir
 		if out, err := cmd.CombinedOutput(); err != nil {

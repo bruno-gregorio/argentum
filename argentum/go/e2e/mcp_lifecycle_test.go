@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -153,17 +152,18 @@ func TestMCP_NoOpenDebugPort(t *testing.T) {
 		WaitForMCP: true,
 		Headless:   true,
 	})
-	cmdlinePath := fmt.Sprintf("/proc/%d/cmdline", inst.Discovery.BrowserPID)
-	raw, err := os.ReadFile(cmdlinePath)
+	cmdline, err := readProcessCmdline(inst.Discovery.BrowserPID)
 	if err != nil {
-		t.Skipf("cannot read %s: %v", cmdlinePath, err)
+		t.Skipf("cannot read browser cmdline for pid %d: %v", inst.Discovery.BrowserPID, err)
 	}
-	cmdline := strings.ReplaceAll(string(raw), "\x00", " ")
 	if strings.Contains(cmdline, "--remote-debugging-port") {
 		t.Fatalf("browser cmdline must not contain --remote-debugging-port: %s", cmdline)
 	}
 	if strings.Contains(cmdline, "--remote-debugging-pipe") {
 		t.Fatalf("browser cmdline must not contain --remote-debugging-pipe (uses ARGENTUM_CDP_PIPE): %s", cmdline)
+	}
+	if strings.Contains(cmdline, "--remote-debugging-io-pipes") {
+		t.Fatalf("browser cmdline must not contain --remote-debugging-io-pipes (uses ARGENTUM_CDP_PIPE_HANDLES): %s", cmdline)
 	}
 
 	// Verify /healthz works on MCP port without DevTools TCP socket.
