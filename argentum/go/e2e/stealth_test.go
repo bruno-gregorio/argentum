@@ -38,15 +38,34 @@ func resolveBrowserBinary(t *testing.T) string {
 		return bin
 	}
 
-	bin := filepath.Join(getRepoRoot(t), "build", "src", "out", "Default", "chrome")
-	if _, err := os.Stat(bin); err != nil {
-		t.Skipf("built browser binary not found at %s (%v); set ARGENTUM_BIN to run E2E stealth tests", bin, err)
+	outDir := filepath.Join(getRepoRoot(t), "build", "src", "out", "Default")
+	var candidates []string
+	switch runtime.GOOS {
+	case "darwin":
+		candidates = []string{
+			filepath.Join(outDir, "Argentum.app", "Contents", "MacOS", "Argentum"),
+			filepath.Join(outDir, "Chromium.app", "Contents", "MacOS", "Chromium"),
+			filepath.Join(outDir, "chrome"),
+		}
+	case "windows":
+		candidates = []string{filepath.Join(outDir, "chrome.exe")}
+	default:
+		candidates = []string{filepath.Join(outDir, "chrome")}
 	}
-	return bin
+	for _, bin := range candidates {
+		if _, err := os.Stat(bin); err == nil {
+			return bin
+		}
+	}
+	t.Skipf("built browser binary not found in %s; set ARGENTUM_BIN to run E2E stealth tests", outDir)
+	return ""
 }
 
 func resolveAppImageBinary(t *testing.T) string {
 	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("AppImage smoke test is Linux-only")
+	}
 	if appImg := os.Getenv("ARGENTUM_APPIMAGE"); appImg != "" {
 		if _, err := os.Stat(appImg); err != nil {
 			t.Skipf("ARGENTUM_APPIMAGE=%q not accessible: %v", appImg, err)

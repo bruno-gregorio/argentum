@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -141,36 +140,17 @@ func PrepareLaunch(
 
 	envMap := envToMap(baseEnv)
 
-	appDir := strings.TrimSpace(envMap["APPDIR"])
-	if appDir == "" && exePath != "" {
-		appDir = filepath.Clean(filepath.Join(filepath.Dir(exePath), "..", ".."))
-	}
-
 	chromeBin := strings.TrimSpace(opts.ChromeBin)
 	if chromeBin == "" {
 		chromeBin = strings.TrimSpace(envMap["ARGENTUM_CHROME_BIN"])
 	}
 	if chromeBin == "" {
-		if appDir != "" {
-			chromeBin = filepath.Join(appDir, "usr", "lib", "argentum", "chrome")
-		} else {
-			chromeBin = "chrome"
-		}
+		chromeBin = resolvePlatformChromeBin(exePath, envMap)
 	}
 
 	outEnv := make([]string, len(baseEnv))
 	copy(outEnv, baseEnv)
-
-	if exePath != "" {
-		outEnv = setEnv(outEnv, "CHROME_WRAPPER", exePath)
-	} else if appDir != "" {
-		outEnv = setEnv(outEnv, "CHROME_WRAPPER", filepath.Join(appDir, "usr", "bin", "argentum"))
-	}
-
-	if appDir != "" {
-		libDir := filepath.Join(appDir, "usr", "lib", "argentum")
-		outEnv = setEnv(outEnv, "LD_LIBRARY_PATH", prependPathList(libDir, envMap["LD_LIBRARY_PATH"]))
-	}
+	outEnv = applyPlatformEnv(exePath, envMap, outEnv)
 
 	wantsConfig := opts.EnableProfile ||
 		opts.HasOS ||
@@ -189,7 +169,7 @@ func PrepareLaunch(
 			dbPath := firstNonEmpty(
 				opts.GeoIPDB,
 				envMap["ARGENTUM_GEOIP_DB"],
-				defaultGeoIPPath(appDir),
+				defaultGeoIPPath(exePath, envMap),
 			)
 			if dbPath == "" {
 				return LaunchSpec{}, errors.New("--argentum-geoip requires --argentum-geoip-db or ARGENTUM_GEOIP_DB")
@@ -257,17 +237,6 @@ func loadMaskConfigSource(raw string) (config.MaskConfig, error) {
 	return cfg, nil
 }
 
-func defaultGeoIPPath(appDir string) string {
-	if appDir == "" {
-		return ""
-	}
-	candidate := filepath.Join(appDir, "usr", "share", "argentum", "GeoLite2-City.mmdb")
-	if _, err := os.Stat(candidate); err == nil {
-		return candidate
-	}
-	return ""
-}
-
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if strings.TrimSpace(v) != "" {
@@ -281,13 +250,14 @@ func prependPathList(entry, existing string) string {
 	if existing == "" {
 		return entry
 	}
-	parts := strings.Split(existing, ":")
+	sep := string(os.PathListSeparator)
+	parts := strings.Split(existing, sep)
 	for _, p := range parts {
 		if p == entry {
 			return existing
 		}
 	}
-	return entry + ":" + existing
+	return entry + sep + existing
 }
 
 func envToMap(env []string) map[string]string {

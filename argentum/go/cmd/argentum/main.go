@@ -5,8 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 )
+
+func execFail(bin string, err error) int {
+	fmt.Fprintf(os.Stderr, "argentum: exec %s: %v\n", bin, err)
+	return 127
+}
 
 func main() {
 	exePath, err := os.Executable()
@@ -31,10 +35,5 @@ func main() {
 		return
 	}
 
-	argv := append([]string{spec.ChromeBin}, spec.Args...)
-	if err := syscall.Exec(spec.ChromeBin, argv, spec.Env); err != nil {
-		fmt.Fprintf(os.Stderr, "argentum: exec %s: %v\n", spec.ChromeBin, err)
-		os.Exit(127)
-	}
+	os.Exit(execBrowser(spec))
 }
-

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -55,25 +56,42 @@ func TestParseFlagsPreservesChromeOrderAndStripsArgentum(t *testing.T) {
 }
 
 func TestPrepareLaunchPassthroughAndUnsetModes(t *testing.T) {
-	appDir := "/tmp/FakeAppDir"
-	exePath := filepath.Join(appDir, "usr", "bin", "argentum")
+	baseDir := t.TempDir()
+	var exePath, wantBin string
+	switch runtime.GOOS {
+	case "linux":
+		exePath = filepath.Join(baseDir, "usr", "bin", "argentum")
+		wantBin = filepath.Join(baseDir, "usr", "lib", "argentum", "chrome")
+	case "darwin":
+		macDir := filepath.Join(baseDir, "Argentum.app", "Contents", "MacOS")
+		exePath = filepath.Join(macDir, "Argentum")
+		wantBin = filepath.Join(macDir, "ArgentumBrowser")
+	case "windows":
+		exePath = filepath.Join(baseDir, "argentum.exe")
+		wantBin = filepath.Join(baseDir, "chrome.exe")
+	default:
+		exePath = filepath.Join(baseDir, "argentum")
+		wantBin = "chrome"
+	}
 
 	// Unset ARGENTUM_CONFIG stays unset when no --argentum-* flags are passed.
 	spec1, err := PrepareLaunch(context.Background(), exePath, []string{"--headless=new"}, []string{"PATH=/usr/bin"}, nil)
 	if err != nil {
 		t.Fatalf("PrepareLaunch unset: %v", err)
 	}
-	if spec1.ChromeBin != filepath.Join(appDir, "usr", "lib", "argentum", "chrome") {
-		t.Fatalf("unexpected ChromeBin %q", spec1.ChromeBin)
+	if spec1.ChromeBin != wantBin {
+		t.Fatalf("ChromeBin = %q, want %q", spec1.ChromeBin, wantBin)
 	}
 	if _, ok := envToMap(spec1.Env)["ARGENTUM_CONFIG"]; ok {
 		t.Fatal("expected ARGENTUM_CONFIG to remain unset")
 	}
 	env1 := envToMap(spec1.Env)
-	if !strings.HasPrefix(env1["LD_LIBRARY_PATH"], filepath.Join(appDir, "usr", "lib", "argentum")) {
-		t.Fatalf("unexpected LD_LIBRARY_PATH: %q", env1["LD_LIBRARY_PATH"])
+	if runtime.GOOS == "linux" {
+		if !strings.HasPrefix(env1["LD_LIBRARY_PATH"], filepath.Join(baseDir, "usr", "lib", "argentum")) {
+			t.Fatalf("unexpected LD_LIBRARY_PATH: %q", env1["LD_LIBRARY_PATH"])
+		}
 	}
-	if env1["CHROME_WRAPPER"] != exePath {
+	if runtime.GOOS != "windows" && env1["CHROME_WRAPPER"] != exePath {
 		t.Fatalf("unexpected CHROME_WRAPPER: %q", env1["CHROME_WRAPPER"])
 	}
 
@@ -101,7 +119,7 @@ func TestPrepareLaunchProfileAndGeoIP(t *testing.T) {
 
 	spec, err := PrepareLaunch(
 		context.Background(),
-		"/app/usr/bin/argentum",
+		filepath.Join(t.TempDir(), "argentum"),
 		[]string{
 			"--argentum-profile",
 			"--argentum-os=windows",
