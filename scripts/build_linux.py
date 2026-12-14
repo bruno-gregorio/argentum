@@ -3,155 +3,23 @@
 
 import argparse
 import os
-import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
-
-def repo_root() -> Path:
-    return Path(__file__).resolve().parent.parent
-
-
-def run_cmd(
-    cmd: list[str],
-    *,
-    cwd: Path | None = None,
-    env: dict[str, str] | None = None,
-    low_priority: bool = False,
-) -> None:
-    full_cmd = list(cmd)
-    if low_priority:
-        prefix: list[str] = []
-        if shutil.which("nice"):
-            prefix.extend(["nice", "-n", "19"])
-        if shutil.which("ionice"):
-            probe = subprocess.run(
-                ["ionice", "-c", "3", "true"],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            if probe.returncode == 0:
-                prefix.extend(["ionice", "-c", "3"])
-        full_cmd = prefix + full_cmd
-    print("+", " ".join(str(x) for x in full_cmd), flush=True)
-    subprocess.run(full_cmd, cwd=cwd, env=env, check=True)
-
-
-def replace_in_file(path: Path, old: str, new: str) -> None:
-    if not path.is_file():
-        return
-    text = path.read_text(encoding="utf-8")
-    updated = text.replace(old, new)
-    if updated != text:
-        path.write_text(updated, encoding="utf-8")
-
-
-def link_force(target: Path, link_path: Path) -> None:
-    link_path.parent.mkdir(parents=True, exist_ok=True)
-    if link_path.is_symlink() or link_path.is_file():
-        link_path.unlink()
-    elif link_path.is_dir():
-        shutil.rmtree(link_path)
-    link_path.symlink_to(target)
-
-
-def fetch_sources(root: Path, src_dir: Path, dl_cache: Path) -> None:
-    stamp = src_dir / ".downloaded.stamp"
-    if stamp.is_file():
-        print("[stage 1/8] Sources already present, skipping download/unpack.")
-        return
-
-    print("[stage 1/8] Downloading and unpacking Chromium sources...")
-    dl_cache.mkdir(parents=True, exist_ok=True)
-    run_cmd(
-        ["uv", "run", str(root / "utils" / "downloads.py"), "retrieve", "-i", str(root / "downloads.ini"), "-c", str(dl_cache)],
-        cwd=root,
-    )
-    run_cmd(
-        ["uv", "run", str(root / "utils" / "downloads.py"), "unpack", "-i", str(root / "downloads.ini"), "-c", str(dl_cache), str(src_dir)],
-        cwd=root,
-    )
-
-    update_rust = src_dir / "tools" / "rust" / "update_rust.py"
-    match = re.search(r"CRUBIT_REVISION\s*=\s*'([0-9a-f]+)'", update_rust.read_text(encoding="utf-8"))
-    if not match:
-        raise RuntimeError(f"Could not find CRUBIT_REVISION in {update_rust}")
-    crubit_rev = match.group(1)
-
-    crubit_dir = src_dir / "crubit"
-    if crubit_dir.exists():
-        shutil.rmtree(crubit_dir)
-    run_cmd(
-        ["git", "clone", "https://chromium.googlesource.com/external/github.com/google/crubit.git", str(crubit_dir)],
-        cwd=root,
-    )
-    run_cmd(["git", "checkout", crubit_rev], cwd=crubit_dir)
-    toolchain_toml = crubit_dir / "rust-toolchain.toml"
-    if toolchain_toml.exists():
-        toolchain_toml.unlink()
-
-    stamp.touch()
-
-
-def apply_patches(root: Path, src_dir: Path) -> None:
-    stamp = src_dir / ".patched.stamp"
-    if stamp.is_file():
-        print("[stage 2/8] Binaries already pruned and patches applied.")
-        return
-
-    print("[stage 2/8] Pruning binaries and applying upstream + Linux patches...")
-    run_cmd(["uv", "run", str(root / "utils" / "prune_binaries.py"), str(src_dir), str(root / "pruning.list")], cwd=root)
-    run_cmd(
-        [
-            "uv",
-            "run",
-            str(root / "utils" / "patches.py"),
-            "apply",
-            str(src_dir),
-            str(root / "patches"),
-            str(root / "argentum" / "patches"),
-        ],
-        cwd=root,
-    )
-    stamp.touch()
-
-
-def apply_domsub(root: Path, src_dir: Path) -> None:
-    stamp = src_dir / ".domsub.stamp"
-    if stamp.is_file():
-        print("[stage 3/8] Domain substitution already applied.")
-        return
-
-    print("[stage 3/8] Applying domain substitution...")
-    run_cmd(
-        [
-            "uv",
-            "run",
-            str(root / "utils" / "domain_substitution.py"),
-            "apply",
-            "-r",
-            str(root / "domain_regex.list"),
-            "-f",
-            str(root / "domain_substitution.list"),
-            str(src_dir),
-        ],
-        cwd=root,
-    )
-    stamp.touch()
-
-
-def apply_branding(root: Path, src_dir: Path) -> None:
-    stamp = src_dir / ".branded.stamp"
-    if stamp.is_file():
-        print("[stage 4/8] Argentum branding already applied.")
-        return
-
-    print("[stage 4/8] Applying Argentum branding...")
-    run_cmd(["uv", "run", str(root / "scripts" / "apply_branding.py"), "--src", str(src_dir)], cwd=root)
-    stamp.touch()
+from build_common import (
+    apply_branding,
+    apply_domsub,
+    apply_patches,
+    bootstrap_and_run_gn,
+    fetch_sources,
+    fix_tool_downloading,
+    link_force,
+    repo_root,
+    run_cmd,
+    run_ninja,
+    write_combined_gn_args,
+)
 
 
 def install_rustup(src_dir: Path, rust_env: dict[str, str]) -> None:
@@ -176,15 +44,6 @@ def install_rustup(src_dir: Path, rust_env: dict[str, str]) -> None:
 
 
 def write_gn_args(root: Path, out_dir: Path, rust_env: dict[str, str], official: bool) -> None:
-    print("[stage 6/8] Writing GN args.gn...")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    parts = [
-        (root / "flags.gn").read_text(encoding="utf-8"),
-        (root / "argentum" / "config" / "flags.linux.gn").read_text(encoding="utf-8"),
-    ]
-    if official:
-        parts.append((root / "argentum" / "config" / "flags.linux.official.gn").read_text(encoding="utf-8"))
-
     rustc = str(Path(rust_env["CARGO_HOME"]) / "bin" / "rustc")
     host_tuple = subprocess.check_output([rustc, "--print", "host-tuple"], env=rust_env, text=True).strip()
     rustc_ver = subprocess.check_output([rustc, "--version"], env=rust_env, text=True).strip().split()[1]
@@ -196,29 +55,7 @@ def write_gn_args(root: Path, out_dir: Path, rust_env: dict[str, str], official:
         'target_cpu="x64"',
         'v8_target_cpu="x64"',
     ]
-    (out_dir / "args.gn").write_text("\n".join(p.rstrip() for p in parts) + "\n" + "\n".join(extra) + "\n", encoding="utf-8")
-
-
-def fix_tool_downloading(src_dir: Path) -> None:
-    for rel in (
-        "build/linux/sysroot_scripts/sysroots.json",
-        "tools/clang/scripts/update.py",
-        "tools/clang/scripts/build.py",
-    ):
-        replace_in_file(src_dir / rel, "commondatastorage.9oo91eapis.qjz9zk", "commondatastorage.googleapis.com")
-
-    for rel in (
-        "tools/clang/scripts/build.py",
-        "tools/rust/build_rust.py",
-        "tools/rust/build_bindgen.py",
-    ):
-        replace_in_file(src_dir / rel, "chromium.9oo91esource.qjz9zk", "chromium.googlesource.com")
-
-    replace_in_file(
-        src_dir / "tools/rust/build_rust.py",
-        "chrome-infra-packages.8pp2p8t.qjz9zk",
-        "chrome-infra-packages.appspot.com",
-    )
+    write_combined_gn_args(root, out_dir, "linux", official, extra)
 
 
 def setup_toolchain(src_dir: Path, rust_env: dict[str, str], jobs: int, low_priority: bool) -> None:
@@ -230,10 +67,10 @@ def setup_toolchain(src_dir: Path, rust_env: dict[str, str], jobs: int, low_prio
     print("[stage 7/8] Setting up LLVM/Rust/sysroot, system tool symlinks, and crubit...")
     fix_tool_downloading(src_dir)
 
-    run_cmd(["uv", "run", str(src_dir / "tools" / "rust" / "update_rust.py")], cwd=src_dir, env=rust_env)
-    run_cmd(["uv", "run", str(src_dir / "tools" / "clang" / "scripts" / "update.py")], cwd=src_dir, env=rust_env)
+    run_cmd(["uv", "run", src_dir / "tools" / "rust" / "update_rust.py"], cwd=src_dir, env=rust_env)
+    run_cmd(["uv", "run", src_dir / "tools" / "clang" / "scripts" / "update.py"], cwd=src_dir, env=rust_env)
     run_cmd(
-        ["uv", "run", str(src_dir / "build" / "linux" / "sysroot_scripts" / "install-sysroot.py"), "--arch=x64"],
+        ["uv", "run", src_dir / "build" / "linux" / "sysroot_scripts" / "install-sysroot.py", "--arch=x64"],
         cwd=src_dir,
         env=rust_env,
     )
@@ -293,7 +130,6 @@ def setup_toolchain(src_dir: Path, rust_env: dict[str, str], jobs: int, low_prio
 
 
 def gn_gen(src_dir: Path, out_dir: Path, rust_env: dict[str, str], jobs: int, low_priority: bool) -> None:
-    print("[stage 8/8] Bootstrapping GN and generating Ninja files...")
     gn_env = rust_env.copy()
     clang_bin = src_dir / "third_party" / "llvm-build" / "Release+Asserts" / "bin"
     clang_cc = clang_bin / "clang"
@@ -309,48 +145,7 @@ def gn_gen(src_dir: Path, out_dir: Path, rust_env: dict[str, str], jobs: int, lo
     for var in ("CFLAGS", "CXXFLAGS", "CPPFLAGS"):
         gn_env[var] = f"{gn_env.get(var, '')} {extra_c_flags}".strip()
 
-    gn_bin = out_dir / "gn"
-    if not gn_bin.is_file():
-        run_cmd(
-            [
-                "uv",
-                "run",
-                str(src_dir / "tools" / "gn" / "bootstrap" / "bootstrap.py"),
-                "-o",
-                str(gn_bin),
-                "--skip-generate-buildfiles",
-                f"-j{jobs}",
-            ],
-            cwd=src_dir,
-            env=gn_env,
-            low_priority=low_priority,
-        )
-    run_cmd([str(gn_bin), "gen", "out/Default", "--fail-on-unused-args"], cwd=src_dir, env=gn_env)
-
-
-def run_ninja(
-    src_dir: Path,
-    rust_env: dict[str, str],
-    jobs: int,
-    load_limit: float,
-    with_chromedriver: bool,
-    low_priority: bool,
-) -> None:
-    print(f"[build] Compiling Chromium with ninja (-j {jobs} -l {load_limit})...")
-    ninja_env = rust_env.copy()
-    ninja_env["RUSTC_BOOTSTRAP"] = "1"
-    ninja_env["RUSTFLAGS"] = (
-        f"{ninja_env.get('RUSTFLAGS', '')} -Clink-args=-Wl,-z,origin -Clink-args=-Wl,-rpath,$ORIGIN/../lib"
-    ).strip()
-    targets = ["chrome"]
-    if with_chromedriver:
-        targets.append("chromedriver")
-    run_cmd(
-        ["ninja", "-C", "out/Default", "-j", str(jobs), "-l", str(load_limit), *targets],
-        cwd=src_dir,
-        env=ninja_env,
-        low_priority=low_priority,
-    )
+    bootstrap_and_run_gn(src_dir, out_dir, gn_env, jobs, low_priority)
 
 
 def parse_args() -> argparse.Namespace:
@@ -366,7 +161,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--gn-only", action="store_true", help="Stop after gn gen without running ninja")
     parser.add_argument("--skip-package", action="store_true", help="Skip AppImage packaging after ninja")
     parser.add_argument("--with-chromedriver", action="store_true", help="Also build chromedriver target")
-    parser.add_argument("--no-low-priority", action="store_true", help="Disable nice/ionice CPU/IO throttling")
+    parser.add_argument("--no-low-priority", action="store_true", help="Disable nice/ionice CPU/I/O throttling")
     return parser.parse_args()
 
 
@@ -387,8 +182,8 @@ def main() -> int:
     rust_env["CARGO_HOME"] = str(rustup_home)
     rust_env["PATH"] = f"{rustup_home / 'bin'}:{rust_env.get('PATH', '')}"
 
-    fetch_sources(root, src_dir, dl_cache)
-    apply_patches(root, src_dir)
+    fetch_sources(root, src_dir, dl_cache, with_crubit=True)
+    apply_patches(root, src_dir, "linux")
     apply_domsub(root, src_dir)
     apply_branding(root, src_dir)
     install_rustup(src_dir, rust_env)
@@ -399,15 +194,19 @@ def main() -> int:
     if args.gn_only:
         return 0
 
-    run_ninja(src_dir, rust_env, args.jobs, load_limit, args.with_chromedriver, low_priority)
+    ninja_env = rust_env.copy()
+    ninja_env["RUSTC_BOOTSTRAP"] = "1"
+    ninja_env["RUSTFLAGS"] = (
+        f"{ninja_env.get('RUSTFLAGS', '')} -Clink-args=-Wl,-z,origin -Clink-args=-Wl,-rpath,$ORIGIN/../lib"
+    ).strip()
+    run_ninja(src_dir, ninja_env, args.jobs, load_limit, args.with_chromedriver, low_priority)
 
     if not args.skip_package:
         print("[package] Creating Argentum AppImage...")
-        run_cmd(["uv", "run", str(root / "scripts" / "package_appimage.py"), "--build-dir", str(out_dir)], cwd=root)
+        run_cmd(["uv", "run", root / "scripts" / "package_appimage.py", "--build-dir", out_dir], cwd=root)
 
     return 0
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
