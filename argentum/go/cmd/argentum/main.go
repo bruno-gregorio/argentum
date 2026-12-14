@@ -7,10 +7,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/bruno-gregorio/argentum/argentum/go/internal/cdp"
@@ -57,7 +55,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "argentum: resolve MCP URL: %v\n", err)
 			os.Exit(1)
 		}
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		ctx, stop := notifyShutdownContext()
 		defer stop()
 		if err := mcp.RunStdioProxy(ctx, os.Stdin, os.Stdout, mcpURL, spec.Options.MCPAgentID, spec.Options.MCPSessionKey); err != nil {
 			fmt.Fprintf(os.Stderr, "argentum: mcp stdio proxy: %v\n", err)
@@ -84,6 +82,13 @@ func resolveDiscoveryDir(opts LauncherOptions) string {
 	return os.TempDir()
 }
 
+func shortControlSocketPath() string {
+	return filepath.Join(
+		os.TempDir(),
+		fmt.Sprintf("arg-ctrl-%d-%d.sock", os.Getpid(), time.Now().UnixNano()%1_000_000),
+	)
+}
+
 func hasArgPrefix(args []string, prefix string) bool {
 	for _, a := range args {
 		if a == prefix || strings.HasPrefix(a, prefix+"=") {
@@ -102,54 +107,37 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 	hasDebugPort := hasArgPrefix(chromeArgs, "--remote-debugging-port")
 	hasDebugPipe := hasArgPrefix(chromeArgs, "--remote-debugging-pipe")
 
-	var (
-		toChromeR, toChromeW     *os.File
-		fromChromeR, fromChromeW *os.File
-		usePipe                  bool
-	)
-	controlSocket := filepath.Join(discoveryDir, "argentum-control.sock")
+	controlSocket := shortControlSocketPath()
+	defer func() { _ = os.Remove(controlSocket) }()
 	env := setEnv(append([]string(nil), spec.Env...), "ARGENTUM_CONTROL_SOCKET", controlSocket)
 
-	if !hasDebugPort && !hasDebugPipe {
-		var err error
-		toChromeR, toChromeW, err = os.Pipe()
-		if err == nil {
-			fromChromeR, fromChromeW, err = os.Pipe()
-			if err != nil {
-				_ = toChromeR.Close()
-				_ = toChromeW.Close()
-			} else {
-				usePipe = true
-				env = setEnv(env, "ARGENTUM_CDP_PIPE", "1")
-			}
-		}
-	}
-
 	cmd := exec.Command(spec.ChromeBin, chromeArgs...)
-	cmd.Env = env
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	if usePipe {
-		cmd.ExtraFiles = []*os.File{toChromeR, fromChromeW}
+
+	var (
+		pipeHandle *cdpPipeHandle
+		usePipe    bool
+	)
+	if !hasDebugPort && !hasDebugPipe {
+		pipeHandle, env, usePipe = setupCDPPipe(cmd, env)
 	}
+	cmd.Env = env
 
 	if err := cmd.Start(); err != nil {
 		if usePipe {
-			_ = toChromeR.Close()
-			_ = toChromeW.Close()
-			_ = fromChromeR.Close()
-			_ = fromChromeW.Close()
+			pipeHandle.closeAll()
 		}
 		fmt.Fprintf(os.Stderr, "argentum: start %s: %v\n", spec.ChromeBin, err)
 		return 127
 	}
 	if usePipe {
-		_ = toChromeR.Close()
-		_ = fromChromeW.Close()
+		pipeHandle.closeChildEnds()
 	}
 
 	var browser *cdp.Browser
 	if usePipe {
+		fromChromeR, toChromeW := pipeHandle.parentFiles()
 		browser = cdp.NewBrowserFromPipe(fromChromeR, toChromeW, nil, "")
 		pingCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		if _, err := browser.Send(pingCtx, "", "Browser.getVersion", nil); err != nil {
@@ -210,19 +198,9 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 		}()
 	}
 
-	sigCh := make(chan os.Signal, 2)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		for sig := range sigCh {
-			if cmd.Process != nil {
-				_ = cmd.Process.Signal(sig)
-			}
-		}
-	}()
-
+	stopSignals := forwardSignalsToChild(cmd)
 	waitErr := cmd.Wait()
-	signal.Stop(sigCh)
-	close(sigCh)
+	stopSignals()
 
 	if httpSrv != nil {
 		mcp.RemoveDiscoveryFile(discoveryDir)
