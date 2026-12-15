@@ -28,3 +28,18 @@ can read with normal file tools (discussed in Antigravity on 2026-12-14, convers
   `argentum://tabs/<id>/dom.xml`.
 - Indented XML carrying element refs usable by the other tools, with heavy content pruned.
 - Updated on demand, or live via a MutationObserver in the isolated world.
+
+## Launcher
+
+### 3. Window reuse (single instance by default)
+If Argentum is already running and someone launches it again, no new instance is
+started and nothing else happens: the running instance (and its windows/MCP server)
+is reused. Starting an additional, separate instance must require an explicit flag
+(e.g. `--new-instance`; final name to be decided).
+
+- Detect a running instance for the same profile/user-data-dir (e.g. via the existing
+  `argentum-mcp.json` discovery file plus a liveness check, or a lock).
+- Without the flag, exit cleanly (status 0) after detecting it, without opening windows
+  or starting a second MCP sidecar.
+- With the flag, start a new instance that does not clash with the running one
+  (separate user-data-dir/ports as needed).
