@@ -48,5 +48,10 @@ What changes:
 - Detection: probe whether port X is held by a live Argentum MCP server (e.g.
   `http://127.0.0.1:X/mcp` or the discovery file), not the user-data-dir. If port X is
   held by something that is not Argentum, keep failing/bumping as decided by the flag.
+- Rationale: agents' MCP configs can launch Argentum unconditionally. If an Argentum is
+  already on that port, the agent just uses it and nothing new is opened; if none is
+  running, the launch starts it. So "nothing happens" means no new window/instance, not
+  "no MCP": an `argentum --mcp-stdio` launch must still attach its stdio proxy to the
+  running server on port X (and start the instance first only when none is running).
 - Related: verify that different profiles on the same port really share one window today
   ("should", per Bruno) and fix it if not.
