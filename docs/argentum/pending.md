@@ -35,16 +35,18 @@ can read with normal file tools (discussed in Antigravity on 2026-12-14, convers
 The MCP port is Argentum's entry point and identifies an instance. All profiles that
 use MCP port X must live in the same window of the same instance.
 
-- If an instance is already serving MCP port X (default 10787) and someone launches
-  Argentum again for that port, no new instance is started and nothing else happens:
-  the running instance is reused. This holds whatever profile the new launch asks for;
-  that profile joins the existing window.
-- Starting an additional, separate instance must require an explicit flag
-  (e.g. `--new-instance`; final name to be decided), and that instance gets its own
-  MCP port.
-- Detection: check whether port X is already held by a live Argentum MCP server
-  (e.g. probe `http://127.0.0.1:X/mcp` / the discovery file), not the user-data-dir.
-- Without the flag, exit cleanly (status 0) without opening windows or starting a second
-  MCP sidecar.
+Today, launching while port X is taken bumps to the next free port
+(`argentum/go/cmd/argentum/main.go:156`, auto-scan up to `MCPMaxPorts=9` from
+`DefaultMCPPort` 10787 in `argentum/go/internal/mcp/port.go`) and opens a new instance/window.
+What changes:
+
+- Default (no flag): if port X is already served by a live Argentum MCP server, do not bump,
+  do not open a new window, do not start a second sidecar. Nothing happens; exit cleanly
+  (status 0). Whatever profile the launch asked for belongs to the existing window.
+- With an explicit flag (e.g. `--new-instance`; final name to be decided): keep today's
+  behavior, i.e. bump to the next free port and open the new instance/window.
+- Detection: probe whether port X is held by a live Argentum MCP server (e.g.
+  `http://127.0.0.1:X/mcp` or the discovery file), not the user-data-dir. If port X is
+  held by something that is not Argentum, keep failing/bumping as decided by the flag.
 - Related: verify that different profiles on the same port really share one window today
   ("should", per Bruno) and fix it if not.
