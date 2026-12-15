@@ -31,21 +31,20 @@ can read with normal file tools (discussed in Antigravity on 2026-12-14, convers
 
 ## Launcher
 
-### 3. Window reuse (single instance per system by default)
-If an Argentum instance is already running anywhere on the system and someone launches
-it again, no new instance is started and nothing else happens: the running instance
-(its window and MCP server) is reused. This is system-wide, not per profile: in Argentum
-different profiles are meant to share the same window, so a launch for another profile
-must also go to the running instance.
+### 3. Window reuse (one instance per MCP port)
+The MCP port is Argentum's entry point and identifies an instance. All profiles that
+use MCP port X must live in the same window of the same instance.
 
-Starting an additional, separate instance must require an explicit flag
-(e.g. `--new-instance`; final name to be decided).
-
-- Detect a running instance system-wide (a per-user lock/socket in a fixed runtime
-  location, independent of user-data-dir, plus a liveness check).
+- If an instance is already serving MCP port X (default 10787) and someone launches
+  Argentum again for that port, no new instance is started and nothing else happens:
+  the running instance is reused. This holds whatever profile the new launch asks for;
+  that profile joins the existing window.
+- Starting an additional, separate instance must require an explicit flag
+  (e.g. `--new-instance`; final name to be decided), and that instance gets its own
+  MCP port.
+- Detection: check whether port X is already held by a live Argentum MCP server
+  (e.g. probe `http://127.0.0.1:X/mcp` / the discovery file), not the user-data-dir.
 - Without the flag, exit cleanly (status 0) without opening windows or starting a second
   MCP sidecar.
-- With the flag, start a new instance that does not clash with the running one
-  (separate ports and runtime files as needed).
-- Related: verify that different profiles really share the same window today ("should",
-  per Bruno) and fix it if not.
+- Related: verify that different profiles on the same port really share one window today
+  ("should", per Bruno) and fix it if not.
