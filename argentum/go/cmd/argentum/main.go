@@ -172,6 +172,7 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 			BaseURL:           baseURL,
 			AllowUploadDirs:   opts.MCPAllowUploadDir,
 			DownloadDir:       opts.MCPDownloadDir,
+			DOMMirrorDir:      filepath.Join(discoveryDir, "mcp-dom"),
 			IsolatedByDefault: opts.MCPIsolated,
 			Quotas: session.Quotas{
 				MaxSessions:     opts.MCPMaxSessions,
