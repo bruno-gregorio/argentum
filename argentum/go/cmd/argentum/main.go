@@ -62,6 +62,7 @@ func main() {
 	}
 
 	if spec.Options.DisableMCP {
+		spec.Args = withHeadlessScreen(withHeadlessFallback(spec.Args, spec.Env, resolveDiscoveryDir(spec.Options), os.Stderr))
 		os.Exit(execBrowser(spec))
 	}
 
@@ -191,6 +192,7 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 
 	discoveryDir := resolveDiscoveryDir(opts)
 	_ = os.MkdirAll(discoveryDir, 0o755)
+	chromeArgs = withHeadlessScreen(withHeadlessFallback(chromeArgs, spec.Env, discoveryDir, os.Stderr))
 
 	hasDebugPort := hasArgPrefix(chromeArgs, "--remote-debugging-port")
 	hasDebugPipe := hasArgPrefix(chromeArgs, "--remote-debugging-pipe")

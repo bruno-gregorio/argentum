@@ -21,6 +21,12 @@ Parsed in [`argentum/go/cmd/argentum/launcher.go`](../../argentum/go/cmd/argentu
 - `--mcp-isolated`: Forces every agent (including the first) into its own isolated `BrowserContext` while still sharing the instance's main browser window.
 - `--mcp-max-sessions`, `--mcp-max-tabs-per-agent`, `--mcp-max-total-tabs`: Bounds multi-agent resource quotas.
 
+### Running Without a Monitor
+
+On Linux, the launcher checks the Wayland or X11 display Chromium would use. If there is no display server, or the session has no monitor, it logs the reason and starts headless with the regular profile. An explicit `--headless` or `--ozone-platform` disables this check. The mode is chosen once at startup, so connecting a monitor later requires a restart to get a window.
+
+Headless runs, automatic or explicit, use a 1920x1080 screen instead of Chromium's 800x600. Override it with `--screen-info={<width>x<height>}`.
+
 ## Capabilities & Completeness
 
 All 71 MCP tools are exposed unconditionally (no capability gating flags required):

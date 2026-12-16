@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -214,6 +216,35 @@ func TestMCP_HeadlessDefaultProfileCreatesTabs(t *testing.T) {
 		if res.IsError || tab.TabID == "" {
 			t.Fatalf("%s: tab_create failed: %+v", agent, res)
 		}
+	}
+}
+
+// Without a display server the launcher must fall back to headless instead of
+// letting Chromium fail, keep the regular profile, and use a desktop-size screen.
+func TestMCP_NoDisplayStartsHeadless(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("display detection is Linux-only")
+	}
+	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
+		MCPPort:            0,
+		WaitForMCP:         true,
+		DefaultUserDataDir: true,
+		Env:                []string{"DISPLAY=", "WAYLAND_DISPLAY="},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	c := newInitializedMCPClient(t, ctx, inst, "agent-no-display", "t1")
+	mustCallToolJSON(t, ctx, c, "tab_create", map[string]any{"url": "about:blank"}, nil)
+	var screen struct {
+		Value string `json:"value"`
+	}
+	mustCallToolJSON(t, ctx, c, "eval_js", map[string]any{"expression": "screen.width + 'x' + screen.height"}, &screen)
+	if screen.Value != "1920x1080" {
+		t.Fatalf("headless screen = %q, want 1920x1080", screen.Value)
+	}
+	if _, err := os.Stat(filepath.Join(inst.UserDataDir, "Default")); err != nil {
+		t.Fatalf("regular profile not used: %v", err)
 	}
 }
 
