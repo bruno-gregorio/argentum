@@ -10,6 +10,12 @@ Guidelines and validation checks for submitting changes to Argentum while preser
 
 ## Local Validation Checks
 
+- **Squash-stack, branch parity, and offline patch-series checks**:
+
+  ```sh
+  uv run ./scripts/check_squash_stack.py
+  ```
+
 - **Config, `flags.gn`, `downloads.ini`, or `patches/` changes**:
 
   ```sh
