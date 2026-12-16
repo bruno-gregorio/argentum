@@ -101,7 +101,7 @@
  )
  from update import RmTree
  
-@@ -78,8 +79,8 @@
+@@ -74,8 +75,8 @@
      assert sys.platform.startswith('linux')
      ncursesw_dir = os.path.join(LLVM_BUILD_TOOLS_DIR, 'ncursesw')
      ncursesw_url = (
@@ -111,15 +111,26 @@
      )
  
      if os.path.exists(ncursesw_dir):
-@@ -146,7 +147,7 @@ def RunCargo(cargo_args):
+--- a/tools/rust/host_tools.py
++++ b/tools/rust/host_tools.py
+@@ -35,7 +35,7 @@ sys.path.append(
+     )
+ )
  
-     if sys.platform.startswith('linux'):
-         # We use these flags to avoid linking with the system libstdc++.
--        sysroot = DownloadDebianSysroot('amd64')
-+        sysroot = DownloadDebianSysroot(GetHostSysrootPlatform())
-         sysroot_flag = f'--sysroot={sysroot}'
-         env['CFLAGS'] += f' {sysroot_flag}'
-         env['CXXFLAGS'] += f' {sysroot_flag}'
+-from build import DownloadDebianSysroot, RunCommand
++from build import DownloadDebianSysroot, GetHostSysrootPlatform, RunCommand
+ 
+ EXE = '.exe' if sys.platform == 'win32' else ''
+ 
+@@ -51,7 +51,7 @@ def GetHostDebianSysroot():
+     `build_rust.py` downloads it, so this function only computes the path.
+     """
+     assert sys.platform.startswith('linux')
+-    sysroot = DownloadDebianSysroot('amd64', skip_download=True)
++    sysroot = DownloadDebianSysroot(GetHostSysrootPlatform(), skip_download=True)
+     if not os.path.isdir(sysroot):
+         raise RuntimeError(
+             f'{sysroot} not found.  Run `tools/rust/build_rust.py` first.'
 --- a/tools/clang/scripts/build.py
 +++ b/tools/clang/scripts/build.py
 @@ -483,6 +483,21 @@ def DownloadPinnedClang():
