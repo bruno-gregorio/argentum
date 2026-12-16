@@ -1,0 +1,109 @@
+--- a/chrome/browser/devtools/protocol/target_handler.cc
++++ b/chrome/browser/devtools/protocol/target_handler.cc
+@@ -22,6 +22,7 @@
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/common/webui_url_constants.h"
+ #include "components/webapps/isolated_web_apps/scheme.h"
+ #include "content/public/browser/devtools_agent_host.h"
++#include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/url_constants.h"
+@@ -157,5 +158,19 @@
+           return true;
+         });
+   }
++  if (!create_new_window && !target_browser_interface) {
++    ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++        [&target_browser_interface](
++            BrowserWindowInterface* browser_window_interface) {
++          if (browser_window_interface->GetType() ==
++                  BrowserWindowInterface::Type::TYPE_NORMAL &&
++              !browser_window_interface->capabilities()
++                   ->IsAttemptingToCloseBrowser()) {
++            target_browser_interface = browser_window_interface;
++            return false;
++          }
++          return true;
++        });
++  }
+ 
+   bool explicit_old_window = !new_window.value_or(true);
+@@ -229,5 +243,25 @@
+   NavigateParams params = CreateNavigateParams(
+       profile, gurl, ui::PAGE_TRANSITION_AUTO_TOPLEVEL, create_new_window,
+       create_in_background, target_browser_interface);
++  if (!create_new_window && target_browser_interface &&
++      target_browser_interface->GetProfile() != profile) {
++    content::WebContents::CreateParams create_params(profile);
++    if (create_in_background) {
++      create_params.initially_hidden = true;
++    }
++#if defined(USE_AURA)
++    if (target_browser_interface->GetWindow() &&
++        target_browser_interface->GetWindow()->GetNativeWindow()) {
++      create_params.context =
++          target_browser_interface->GetWindow()->GetNativeWindow();
++    }
++#endif
++    std::unique_ptr<content::WebContents> new_contents =
++        content::WebContents::Create(create_params);
++    content::NavigationController::LoadURLParams load_url_params(gurl);
++    load_url_params.transition_type = ui::PAGE_TRANSITION_AUTO_TOPLEVEL;
++    new_contents->GetController().LoadURLWithParams(load_url_params);
++    params.contents_to_insert = std::move(new_contents);
++  }
+ 
+   Navigate(&params);
+--- a/chrome/browser/devtools/devtools_browser_context_manager.cc
++++ b/chrome/browser/devtools/devtools_browser_context_manager.cc
+@@ -17,5 +17,8 @@
+ #else
+ #include "chrome/browser/lifetime/application_lifetime_desktop.h"
++#include "chrome/browser/ui/tabs/tab_enums.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "content/public/browser/web_contents.h"
+ #endif  // BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+@@ -50,5 +53,27 @@
+   }
+ }
++#else
++void CloseDesktopTabsForProfile(Profile* profile) {
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [profile](BrowserWindowInterface* browser_window_interface) {
++        if (browser_window_interface->GetProfile() == profile) {
++          return true;
++        }
++        TabStripModel* tab_strip =
++            browser_window_interface->GetTabStripModel();
++        if (!tab_strip) {
++          return true;
++        }
++        for (int i = tab_strip->count() - 1; i >= 0; --i) {
++          content::WebContents* wc = tab_strip->GetWebContentsAt(i);
++          if (wc && Profile::FromBrowserContext(wc->GetBrowserContext()) ==
++                        profile) {
++            tab_strip->CloseWebContentsAt(i, TabCloseTypes::CLOSE_NONE);
++          }
++        }
++        return true;
++      });
++}
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+ // Returns the profile backing the default browser context, or nullptr if the
+@@ -166,5 +190,6 @@
+   }
+ 
+   pending_context_disposals_[context_id] = std::move(callback);
++  CloseDesktopTabsForProfile(profile);
+   chrome::CloseAllBrowsersWithIncognitoProfile(profile);
+ #endif  // BUILDFLAG(IS_ANDROID)
+@@ -177,5 +202,6 @@
+   // This is likely happening during shutdown. We'll immediately
+   // close all browser windows for our profile without unload handling.
++  CloseDesktopTabsForProfile(profile);
+   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+       [profile](BrowserWindowInterface* browser_window_interface) {
+         if (browser_window_interface->GetProfile() == profile) {
