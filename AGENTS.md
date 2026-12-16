@@ -4,8 +4,8 @@ Agent instructions for Argentum, a downstream fork of [`ungoogled-chromium`](htt
 
 ## Rebase-First Rules
 
-- Never commit to `master`; it mirrors upstream `ungoogled-chromium`.
-- Keep `main` based on `master` as one squashed commit per registered feature branch; develop on a feature branch and squash-merge into `main`.
+- Never commit, merge, or cherry-pick directly onto `master` or `main` (and never bypass `.githooks/` with `--no-verify`). `master` strictly mirrors upstream `ungoogled-chromium`.
+- `main` holds strictly one squashed commit per registered feature branch above `master`, regenerated exclusively via `uv run ./scripts/rebuild_main_squash.py --restack`; develop on the owning feature branch and enable tracked hooks via `uv run ./scripts/install_git_hooks.py` (blocks direct `main`/`master` commits, cross-branch merge conflicts, and Chromium patch conflicts).
 - Keep diffs minimal and additive; prefer new files over editing upstream-owned files.
 - Do not edit upstream-owned files (`docs/*.md`, `.github/`, `CODEOWNERS`, `LICENSE`, `utils/`, `devutils/`, `patches/core/`, `patches/extra/`, `patches/upstream-fixes/`) unless explicitly requested.
 - Only `README.md` and `SUPPORT.md` intentionally override upstream root files.

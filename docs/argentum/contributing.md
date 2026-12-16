@@ -4,16 +4,39 @@ Guidelines and validation checks for submitting changes to Argentum while preser
 
 ## Rules
 
-- Keep `master` untouched; work on a feature branch off `main` and squash-merge into `main` via Pull Requests (one squashed commit per registered feature branch).
+- Never commit, merge, or cherry-pick directly onto `master` or `main`, and never bypass `.githooks/` with `--no-verify`.
+- Develop on the owning registered feature branch (or register a new branch at the end of **Squashable Branches (Squash Order)** in [rebasing.md](rebasing.md)) and regenerate `main` exclusively via `scripts/rebuild_main_squash.py`.
 - Follow the file ownership boundaries in [architecture.md](architecture.md); prefer additive files and patches over editing upstream files.
-- Keep feature-branch commits small, atomic, and separated by concern, and register new squashable branches in [rebasing.md](rebasing.md).
+- Keep feature-branch commits small, atomic, and separated by concern.
+
+## Git Hooks & Branch Workflow
+
+1. **Enable tracked Git hooks (one-time per clone)**:
+
+   ```sh
+   uv run ./scripts/install_git_hooks.py
+   ```
+
+2. **Commit atomic changes on the owning feature branch** (`.githooks/pre-commit` blocks direct `main`/`master` commits, cross-branch merge conflicts, and Chromium patch conflicts):
+
+   ```sh
+   git checkout <registered-branch>
+   git commit
+   ```
+
+3. **Restack downstream branches and regenerate `main`**:
+
+   ```sh
+   uv run ./scripts/rebuild_main_squash.py --restack
+   ```
 
 ## Local Validation Checks
 
-- **Squash-stack, branch parity, and offline patch-series checks**:
+- **Squash-stack, branch parity, and offline/pristine Chromium patch-series checks**:
 
   ```sh
   uv run ./scripts/check_squash_stack.py
+  uv run ./scripts/check_squash_stack.py --warm-patch-cache
   ```
 
 - **Config, `flags.gn`, `downloads.ini`, or `patches/` changes**:
