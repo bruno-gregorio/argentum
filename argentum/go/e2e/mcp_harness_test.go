@@ -67,6 +67,9 @@ type mcpLaunchConfig struct {
 	Env         []string
 	WaitForMCP  bool
 	Headless    bool
+	// DefaultUserDataDir omits --user-data-dir and redirects the per-user config
+	// dir to a temp dir, matching a plain `argentum` launch.
+	DefaultUserDataDir bool
 }
 
 func launchArgentumWithMCP(t *testing.T, cfg mcpLaunchConfig) *mcpBrowserInstance {
@@ -75,16 +78,20 @@ func launchArgentumWithMCP(t *testing.T, cfg mcpLaunchConfig) *mcpBrowserInstanc
 	launcherBin := resolveArgentumLauncherBinary(t)
 	userDataDir := t.TempDir()
 
-	args := []string{
-		"--argentum-chrome-bin=" + chromeBin,
-		"--user-data-dir=" + userDataDir,
+	args := []string{"--argentum-chrome-bin=" + chromeBin}
+	if cfg.DefaultUserDataDir {
+		userDataDir = isolateUserConfigDir(t)
+	} else {
+		args = append(args, "--user-data-dir="+userDataDir)
+	}
+	args = append(args,
 		"--no-sandbox",
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-background-networking",
 		"--disable-component-update",
 		"--disable-sync",
-	}
+	)
 	if cfg.Headless {
 		args = append(args, "--headless=new")
 	}
@@ -148,6 +155,26 @@ func launchArgentumWithMCP(t *testing.T, cfg mcpLaunchConfig) *mcpBrowserInstanc
 		t.Fatalf("timed out waiting for %s/argentum-mcp.json; stderr:\n%s", userDataDir, stderrBuf.String())
 	}
 	return inst
+}
+
+// isolateUserConfigDir points the per-user config dir at a temp dir and returns
+// the discovery dir the launcher uses when --user-data-dir is absent.
+func isolateUserConfigDir(t *testing.T) string {
+	t.Helper()
+	tmp := t.TempDir()
+	switch runtime.GOOS {
+	case "windows":
+		t.Setenv("AppData", tmp)
+	case "darwin":
+		t.Setenv("HOME", tmp)
+	default:
+		t.Setenv("XDG_CONFIG_HOME", tmp)
+	}
+	cfgDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatalf("resolve user config dir: %v", err)
+	}
+	return filepath.Join(cfgDir, "argentum")
 }
 
 type safeBuffer struct {

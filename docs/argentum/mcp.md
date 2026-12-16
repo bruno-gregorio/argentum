@@ -39,7 +39,7 @@ All Chromium patches live additively under `argentum/patches/mcp/` and apply aft
 
 - `0001-add-argentum-control-bridge.patch`: Hooks `ControlBridgeExtraParts` into `chrome_browser_main.cc` / `chrome/browser/BUILD.gn`, adds `ARGENTUM_CDP_PIPE=1` startup/shutdown, Unix socket RPC server, `tab.setMuted`/`tab.getAudioState`, `tab.syncGroup`, `page.executeIsolatedWorld`, `page.captureScreenshot` (post-capture Skia resize + WebP/PNG/JPEG encode), and `input.relativeMouseMove`.
 - `0002-add-on-demand-viz-video-and-audio-loopback.patch`: Adds `VizVideoSession` (`viz::ClientFrameSinkVideoCapturer` -> `VpxVideoEncoder` / `Av1VideoEncoder` -> `WebmMuxer`) and `TabAudioSession` (`CreateLoopbackStream` + optional `BindMuter` -> `AudioOpusEncoder` / PCM16).
-- `0003-share-single-window-across-browser-contexts.patch`: Updates `TargetHandler::CreateTarget` and `DevToolsBrowserContextManager` so isolated `BrowserContext`s share the main `BrowserWindowInterface` on the same MCP port and dispose tabs cleanly without closing the shared window.
+- `0003-share-single-window-across-browser-contexts.patch`: Updates `TargetHandler::CreateTarget` and `DevToolsBrowserContextManager` so isolated `BrowserContext`s share the main `BrowserWindowInterface` on the same MCP port and dispose tabs cleanly without closing the shared window. Regular-profile tabs never reuse an Incognito window (the headless default without `--user-data-dir`); they open their own window instead.
 
 ## Verification Workflow
 
