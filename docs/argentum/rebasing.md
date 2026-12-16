@@ -43,45 +43,28 @@ Branching model, squashable feature branch registry, and procedures for syncing 
 
 3. **Fold follow-up updates into the branch's existing `main` commit (if already present)**: If `<branch>` already has a squashed commit on `main`, fold the new squashed commit into it with `git rebase -i master` (`squash` or `fixup`) so `main` retains one commit per registered branch.
 
-4. **Run validation**: Execute the local checks listed in [contributing.md](contributing.md).
+4. **Run validation**: Execute the local checks listed in [contributing.md](contributing.md), or restack and rebuild `main` deterministically:
+
+   ```sh
+   uv run ./scripts/rebuild_main_squash.py --restack
+   ```
 
 ## Syncing Upstream & Rebasing main
 
-1. **Configure the `upstream` remote (one-time)**:
+1. **Automated sync, cascade rebase, and `main` rebuild (recommended)**: Dry-run first against `upstream/master`, then execute the fast-forward, stacked branch rebase, `main` squash rebuild, and post-rebase validation:
 
    ```sh
-   git remote add upstream https://github.com/ungoogled-software/ungoogled-chromium.git
+   uv run ./scripts/rebase_upstream.py --dry-run
+   uv run ./scripts/rebase_upstream.py
    ```
 
-2. **Fast-forward `master` to upstream**:
+2. **Publish the rebased stack atomically**:
 
    ```sh
-   git fetch upstream
-   git checkout master
-   git merge --ff-only upstream/master
+   git push --atomic --force-with-lease origin master main docs/rebrand-argentum feat/build-environment feat/stealth feat/foreground-tabs feat/mcp-server docs/project-docs
    ```
 
-3. **Rebase `main` onto `master`**:
-
-   ```sh
-   git checkout main
-   git rebase master
-   ```
-
-4. **Rebase active feature branches onto the updated `main`**:
-
-   ```sh
-   git checkout <branch>
-   git rebase main
-   ```
-
-5. **Run post-rebase validation**: Execute the local checks listed in [contributing.md](contributing.md).
-
-6. **Publish the rebased `main` branch**:
-
-   ```sh
-   git push --force-with-lease origin main
-   ```
+3. **Manual fallback**: Configure `upstream` (`https://github.com/ungoogled-software/ungoogled-chromium.git`), fast-forward `master` (`git merge --ff-only upstream/master`), rebase each branch in squash order, rebuild `main` with `uv run ./scripts/rebuild_main_squash.py --restack`, and run `uv run ./scripts/check_squash_stack.py`.
 
 ## Exceptions
 
@@ -93,16 +76,20 @@ Branching model, squashable feature branch registry, and procedures for syncing 
   git rebase --continue
   ```
 
-- **Rebuilding `main` from scratch**: If re-stacking `main` directly from feature branches instead of rebasing `main`, reset `main` to `master` and squash-merge each registered branch in **Squashable Branches (Squash Order)** sequence:
+- **Rebuilding `main` from scratch**: Reset `main` to `master` and squash-merge each registered branch in **Squashable Branches (Squash Order)** sequence using:
 
   ```sh
-  git checkout main
-  git reset --hard master
-  git merge --squash <branch> && git commit
+  uv run ./scripts/rebuild_main_squash.py --restack
   ```
 
 - **Patch conflicts after a Chromium bump**: Refresh any conflicting Argentum patches using the GNU Quilt workflow in [Upstream Developing & Quilt Workflow](../developing.md).
 
 ## Validation Commands
 
-Query [contributing.md](contributing.md) for the exact config, Python, and patch validation commands to run after rebasing.
+- **Squash-stack, conflict-marker, and patch-series checks**: Verify linear branch stacking, dry-run squash, `main` tree parity, and offline inter-patch stacking:
+
+  ```sh
+  uv run ./scripts/check_squash_stack.py
+  ```
+
+- **Upstream config and patch checks**: Query [contributing.md](contributing.md) for the config, Python, and Chromium source-tree validation commands to run after rebasing.
