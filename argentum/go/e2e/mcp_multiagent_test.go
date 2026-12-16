@@ -47,6 +47,7 @@ func TestMCP_ThreeConcurrentAgentsStrictIsolationAndHandoff(t *testing.T) {
 	var tA, tB, tC struct {
 		ID               string `json:"tab_id"`
 		BrowserContextID string `json:"browser_context_id"`
+		WindowID         int    `json:"window_id"`
 	}
 	mustCallToolJSON(t, ctx, cA, "tab_create", map[string]any{"url": isoURL}, &tA)
 	mustCallToolJSON(t, ctx, cB, "tab_create", map[string]any{"url": isoURL}, &tB)
@@ -56,6 +57,9 @@ func TestMCP_ThreeConcurrentAgentsStrictIsolationAndHandoff(t *testing.T) {
 	}
 	if tB.BrowserContextID == "" || tC.BrowserContextID == "" || tB.BrowserContextID == tC.BrowserContextID {
 		t.Fatalf("expected subsequent distinct agents to receive distinct isolated contexts, got tB=%q tC=%q", tB.BrowserContextID, tC.BrowserContextID)
+	}
+	if tA.WindowID <= 0 || tB.WindowID != tA.WindowID || tC.WindowID != tA.WindowID {
+		t.Fatalf("expected all profiles on the same MCP port to share one browser window, got window_ids tA=%d tB=%d tC=%d", tA.WindowID, tB.WindowID, tC.WindowID)
 	}
 
 	for _, pair := range []struct {

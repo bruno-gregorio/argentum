@@ -41,6 +41,7 @@ type LauncherOptions struct {
 	MCPMaxTotalTabs   int
 	MCPStdio          bool
 	MCPIsolated       bool
+	NewInstance       bool
 	MCPAgentID        string
 	MCPSessionKey     string
 }
@@ -139,6 +140,8 @@ func ParseFlags(args []string) (LauncherOptions, []string, error) {
 			opts.MCPStdio = true
 		case arg == "--mcp-isolated":
 			opts.MCPIsolated = true
+		case arg == "--new-instance":
+			opts.NewInstance = true
 		case arg == "--mcp-port" || strings.HasPrefix(arg, "--mcp-port="):
 			val, nextI, err := readValue(i, "--mcp-port")
 			if err != nil {
@@ -235,6 +238,29 @@ func ParseFlags(args []string) (LauncherOptions, []string, error) {
 	}
 
 	return opts, chromeArgs, nil
+}
+
+// StripStdioProxyFlags removes --mcp-stdio, --mcp-agent-id, and --mcp-session-key flags
+// so a --mcp-stdio launch can auto-start a background browser instance cleanly.
+func StripStdioProxyFlags(args []string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--mcp-stdio":
+			continue
+		case arg == "--mcp-agent-id" || arg == "--mcp-session-key":
+			if i+1 < len(args) {
+				i++
+			}
+			continue
+		case strings.HasPrefix(arg, "--mcp-agent-id=") || strings.HasPrefix(arg, "--mcp-session-key="):
+			continue
+		default:
+			out = append(out, arg)
+		}
+	}
+	return out
 }
 
 // PrepareLaunch resolves environment variables, optional profile generation/GeoIP, and exec target.

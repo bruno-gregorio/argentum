@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -210,5 +211,41 @@ func TestDOMMirrorLifecycleAndCleanup(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("expected mirror file removed on agent disconnect, stat err=%v", err)
+	}
+}
+
+func TestProbeMCPPort(t *testing.T) {
+	ctx := context.Background()
+
+	// 1) Free port -> PortFree.
+	lnFree, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	freePort := lnFree.Addr().(*net.TCPAddr).Port
+	_ = lnFree.Close()
+	if st := ProbeMCPPort(ctx, freePort); st != PortFree {
+		t.Fatalf("free port status = %v, want PortFree", st)
+	}
+
+	// 2) Live Argentum MCP server -> PortLiveArgentum.
+	srv := NewServer(ServerConfig{Port: 0})
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	argPort := ts.Listener.Addr().(*net.TCPAddr).Port
+	if st := ProbeMCPPort(ctx, argPort); st != PortLiveArgentum {
+		t.Fatalf("live Argentum status = %v, want PortLiveArgentum", st)
+	}
+
+	// 3) Non-Argentum HTTP server -> PortOccupiedOther.
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true,"server":"other"}`))
+	}))
+	defer other.Close()
+	otherPort := other.Listener.Addr().(*net.TCPAddr).Port
+	if st := ProbeMCPPort(ctx, otherPort); st != PortOccupiedOther {
+		t.Fatalf("non-Argentum server status = %v, want PortOccupiedOther", st)
 	}
 }

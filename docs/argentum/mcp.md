@@ -12,20 +12,23 @@ Argentum bundles a pure-Go Model Context Protocol (MCP 2025-03-26) server inside
 
 Parsed in [`argentum/go/cmd/argentum/launcher.go`](../../argentum/go/cmd/argentum/launcher.go):
 
-- `--mcp-port=<P>` (default `10787`, from silver's atomic mass 107.87; `0` selects an ephemeral port): Preferred loopback port (`127.0.0.1`). If occupied, automatically scans consecutive ports up to `--mcp-max-ports`.
-- `--mcp-max-ports=<N>` (default `9`, scanning `P..P+N-1`): Maximum candidate ports tested before giving up cleanly (logging to stderr without terminating the browser).
+- `--mcp-port=<P>` (default `10787`, from silver's atomic mass 107.87; `0` selects an ephemeral port): Preferred loopback port (`127.0.0.1`). By default, if a live Argentum MCP server already owns port `P`, the launcher exits cleanly (`0`) and reuses that running instance/window without opening a new window or bumping ports.
+- `--new-instance`: Starts a separate Argentum instance even when port `P` is already in use, scanning consecutive ports `P..P+N-1` up to `--mcp-max-ports`.
+- `--mcp-max-ports=<N>` (default `9`, scanning `P..P+N-1`): Maximum candidate ports tested with `--new-instance` or `--mcp-port=0` before giving up cleanly (logging to stderr without terminating the browser).
 - `--disable-mcp`: Execs Chromium directly with no MCP sidecar.
-- `--mcp-stdio`: Runs a transparent JSON-RPC stdio-to-HTTP proxy targeting an existing Argentum instance; accepts `--mcp-agent-id` and `--mcp-session-key`.
-- `--mcp-caps=<groups>`: Comma-separated capability groups (`core`, `input-advanced`, `media`, `network`, `storage`, `devtools`, `stealth`, `all`).
+- `--mcp-stdio`: Runs a transparent JSON-RPC stdio-to-HTTP proxy targeting an existing Argentum instance on `--mcp-port` (auto-starting the background instance first if none is running on that port); accepts `--mcp-agent-id` and `--mcp-session-key`.
 - `--mcp-allow-upload-dir=<dir>`, `--mcp-download-dir=<dir>`: Restricts file chooser / drag-and-drop uploads and configures per-context downloads.
-- `--mcp-isolated`: Forces every agent (including the first) into its own isolated `BrowserContext` window instead of sharing the main browser window by default.
+- `--mcp-isolated`: Forces every agent (including the first) into its own isolated `BrowserContext` while still sharing the instance's main browser window.
 - `--mcp-max-sessions`, `--mcp-max-tabs-per-agent`, `--mcp-max-total-tabs`: Bounds multi-agent resource quotas.
 
 ## Capabilities & Completeness
 
+All 71 MCP tools are exposed unconditionally (no capability gating flags required):
+
+- **Read-only DOM XML mirror (`dom_mirror` + `argentum://tabs/<id>/dom.xml`)**: On-demand indented XML 1.0 mirror written as `0o444` read-only files under `<user-data-dir>/mcp-dom/<tab_id>.xml` (pruning `<script>`, `<style>`, comments, and long `data:` URIs by default), embedding `data-ag-ref="dN"` attributes usable directly by `mouse_click`/`mouse_move`/`element_box`, with optional debounced `live: true` sync and automatic cleanup on `action: "clear"`, `tab_close`, `session_close`, and agent disconnect.
 - **Stateful & game-grade input**: Persistent held keys with OS key repeat (`autoRepeat`), millisecond-scheduled `input_sequence` (supporting keyboard, mouse clicks/moves, `mouse_wheel`, and `drag_and_drop`), dual-mode pixel + percentage (`0..100`) coordinates, speed-controlled (`speed` presets `slow`/`normal`/`fast`/`instant` or numeric px/s, `step_delay_ms`, auto-stepping) pointer & HTML5 `DataTransfer` + file `drag_and_drop`, touch gestures, and native Pointer Lock `mouse_move_relative`.
 - **Event-driven modals & transfers**: Scoped pub/sub (`subscriptions/listen` over SSE + inline `pending_events` fallback) for JS `alert`/`confirm`/`prompt`/`beforeunload`, `file_chooser`, `download`, permissions, and HTTP auth with configurable auto-policies.
-- **Shared main window + multi-agent isolation**: The primary agent reuses the main Argentum browser window (`isolated: false` default) with Tab Groups and session isolation hooks (`isolated: true` or `--mcp-isolated` supported on `session_create`/`tab_create`), while additional distinct agents automatically isolate into per-agent `BrowserContext`s (`Target.createBrowserContext`), alongside explicit tab transfer (`tab_transfer`) and TTL-based cooperative tab locking (`tab_lock`/`tab_unlock`).
+- **Shared main window + multi-agent isolation**: All profiles/agents on the same MCP port share one browser window (`TargetHandler::CreateTarget` reuses the main `BrowserWindowInterface` across `BrowserContext`s) with Tab Groups and isolated cookies/storage (`Target.createBrowserContext`), alongside explicit tab transfer (`tab_transfer`) and TTL-based cooperative tab locking (`tab_lock`/`tab_unlock`).
 - **Strictly on-demand video & audio streaming**: Zero active Chromium capturers when idle (`media_status`).
   - **Video & Screenshots**: `stream_video_start` supports native WebM (`vp9` / `av1` via `viz::ClientFrameSinkVideoCapturer`) and CDP `mjpeg` / `webp` at `360p`–`1080p` / `native` with mid-stream `stream_video_configure`; `screenshot` and `stream_video_burst` capture the unmodified surface first via `ControlBridge` `page.captureScreenshot` (`CopyFromSurface` + Skia post-capture resize, with Go bilinear fallback) so live page content is never resized before capture, supporting `webp`/`png`/`jpeg` plus `resolution` (`360p`–`1080p`/`native`) and `max_width`/`max_height`.
   - **Audio**: `stream_audio_start` (`ogg` Opus / `wav` / `pcm16`) and `audio_capture_clip` (inline MCP `AudioContent`) tap Chromium's pre-mute `CreateLoopbackStream` so agents hear audio even when PC speaker output is muted via `tab_set_muted` or `mute_local_output=true`.
@@ -36,6 +39,7 @@ All Chromium patches live additively under `argentum/patches/mcp/` and apply aft
 
 - `0001-add-argentum-control-bridge.patch`: Hooks `ControlBridgeExtraParts` into `chrome_browser_main.cc` / `chrome/browser/BUILD.gn`, adds `ARGENTUM_CDP_PIPE=1` startup/shutdown, Unix socket RPC server, `tab.setMuted`/`tab.getAudioState`, `tab.syncGroup`, `page.executeIsolatedWorld`, `page.captureScreenshot` (post-capture Skia resize + WebP/PNG/JPEG encode), and `input.relativeMouseMove`.
 - `0002-add-on-demand-viz-video-and-audio-loopback.patch`: Adds `VizVideoSession` (`viz::ClientFrameSinkVideoCapturer` -> `VpxVideoEncoder` / `Av1VideoEncoder` -> `WebmMuxer`) and `TabAudioSession` (`CreateLoopbackStream` + optional `BindMuter` -> `AudioOpusEncoder` / PCM16).
+- `0003-share-single-window-across-browser-contexts.patch`: Updates `TargetHandler::CreateTarget` and `DevToolsBrowserContextManager` so isolated `BrowserContext`s share the main `BrowserWindowInterface` on the same MCP port and dispose tabs cleanly without closing the shared window.
 
 ## Verification Workflow
 

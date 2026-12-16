@@ -185,8 +185,28 @@ func TestParseFlagsMCP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseFlags defaults: %v", err)
 	}
-	if defOpts.MCPPort != 10787 || defOpts.MCPMaxPorts != 9 || defOpts.DisableMCP {
+	if defOpts.MCPPort != 10787 || defOpts.MCPMaxPorts != 9 || defOpts.DisableMCP || defOpts.NewInstance {
 		t.Fatalf("unexpected MCP defaults: %+v", defOpts)
+	}
+
+	newInstOpts, newInstChrome, err := ParseFlags([]string{"--new-instance", "--headless=new"})
+	if err != nil {
+		t.Fatalf("ParseFlags --new-instance: %v", err)
+	}
+	if !newInstOpts.NewInstance || !reflect.DeepEqual(newInstChrome, []string{"--headless=new"}) {
+		t.Fatalf("unexpected --new-instance parse: opts=%+v chrome=%v", newInstOpts, newInstChrome)
+	}
+
+	stripped := StripStdioProxyFlags([]string{
+		"--mcp-stdio",
+		"--mcp-agent-id=a1",
+		"--mcp-session-key", "s1",
+		"--mcp-port=10811",
+		"--headless=new",
+	})
+	wantStripped := []string{"--mcp-port=10811", "--headless=new"}
+	if !reflect.DeepEqual(stripped, wantStripped) {
+		t.Fatalf("StripStdioProxyFlags = %v, want %v", stripped, wantStripped)
 	}
 }
 

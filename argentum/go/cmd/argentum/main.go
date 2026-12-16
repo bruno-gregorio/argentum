@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -46,13 +47,9 @@ func main() {
 	}
 
 	if spec.Options.MCPStdio {
-		portArg := 0
-		if spec.Options.HasMCPPort {
-			portArg = spec.Options.MCPPort
-		}
-		mcpURL, err := mcp.ResolveMCPURL("", portArg, resolveDiscoveryDir(spec.Options))
+		mcpURL, err := ensureMCPServerForStdio(exePath, os.Args[1:], spec.Options)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "argentum: resolve MCP URL: %v\n", err)
+			fmt.Fprintf(os.Stderr, "argentum: %v\n", err)
 			os.Exit(1)
 		}
 		ctx, stop := notifyShutdownContext()
@@ -98,12 +95,103 @@ func hasArgPrefix(args []string, prefix string) bool {
 	return false
 }
 
+func ensureMCPServerForStdio(exePath string, rawArgs []string, opts LauncherOptions) (string, error) {
+	targetPort := opts.MCPPort
+	if !opts.HasMCPPort && opts.UserDataDir != "" {
+		if info, err := mcp.ReadDiscoveryFile(opts.UserDataDir); err == nil && info.Port > 0 {
+			if mcp.ProbeMCPPort(context.Background(), info.Port) == mcp.PortLiveArgentum {
+				return fmt.Sprintf("http://127.0.0.1:%d/mcp", info.Port), nil
+			}
+			targetPort = info.Port
+		}
+	}
+	if targetPort <= 0 {
+		targetPort = mcp.DefaultMCPPort
+	}
+
+	st := mcp.ProbeMCPPort(context.Background(), targetPort)
+	if st == mcp.PortLiveArgentum && !opts.NewInstance {
+		return fmt.Sprintf("http://127.0.0.1:%d/mcp", targetPort), nil
+	}
+	if st == mcp.PortOccupiedOther && !opts.NewInstance {
+		return "", fmt.Errorf("MCP port %d is already in use by a non-Argentum process (pass --new-instance or --mcp-port=<port>)", targetPort)
+	}
+
+	bgArgs := StripStdioProxyFlags(rawArgs)
+	if !opts.HasMCPPort {
+		bgArgs = append([]string{fmt.Sprintf("--mcp-port=%d", targetPort)}, bgArgs...)
+	}
+	discDir := opts.UserDataDir
+	if opts.NewInstance && discDir == "" {
+		if tmpDir, err := os.MkdirTemp("", "argentum-stdio-inst-*"); err == nil {
+			discDir = tmpDir
+			bgArgs = append([]string{"--user-data-dir=" + tmpDir}, bgArgs...)
+		}
+	}
+
+	bgCmd := exec.Command(exePath, bgArgs...)
+	bgCmd.Stdin = nil
+	bgCmd.Stdout = nil
+	bgCmd.Stderr = nil
+	if err := bgCmd.Start(); err != nil {
+		return "", fmt.Errorf("auto-start background instance for --mcp-stdio: %w", err)
+	}
+	go func() { _ = bgCmd.Wait() }()
+
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if opts.NewInstance && discDir != "" {
+			if info, err := mcp.ReadDiscoveryFile(discDir); err == nil && info.Port > 0 {
+				if mcp.ProbeMCPPort(context.Background(), info.Port) == mcp.PortLiveArgentum {
+					return fmt.Sprintf("http://127.0.0.1:%d/mcp", info.Port), nil
+				}
+			}
+		} else if mcp.ProbeMCPPort(context.Background(), targetPort) == mcp.PortLiveArgentum {
+			return fmt.Sprintf("http://127.0.0.1:%d/mcp", targetPort), nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return "", fmt.Errorf("timed out waiting for auto-started Argentum MCP server on port %d", targetPort)
+}
+
 func runWithMCPSidecar(spec LaunchSpec) int {
 	opts := spec.Options
+	chromeArgs := append([]string(nil), spec.Args...)
+
+	var (
+		ln        net.Listener
+		boundPort int
+		bindErr   error
+	)
+	if !opts.NewInstance && opts.MCPPort > 0 {
+		switch mcp.ProbeMCPPort(context.Background(), opts.MCPPort) {
+		case mcp.PortLiveArgentum:
+			return 0
+		case mcp.PortOccupiedOther:
+			fmt.Fprintf(os.Stderr, "argentum: MCP port %d is already in use by a non-Argentum process (pass --new-instance to bump to the next free port or --mcp-port=<port>)\n", opts.MCPPort)
+			return 1
+		}
+		ln, boundPort, bindErr = mcp.BindMCPPort(opts.MCPPort, 1)
+		if bindErr != nil {
+			if mcp.WaitForLiveArgentum(context.Background(), opts.MCPPort, 5*time.Second) == mcp.PortLiveArgentum {
+				return 0
+			}
+			fmt.Fprintf(os.Stderr, "argentum: MCP port %d unavailable: %v\n", opts.MCPPort, bindErr)
+			return 1
+		}
+	} else {
+		ln, boundPort, bindErr = mcp.BindMCPPort(opts.MCPPort, opts.MCPMaxPorts)
+		if bindErr != nil {
+			fmt.Fprintf(os.Stderr, "argentum: MCP server not started (browser remains running): %v\n", bindErr)
+		} else if opts.NewInstance && opts.UserDataDir == "" && boundPort > 0 && boundPort != opts.MCPPort {
+			opts.UserDataDir = filepath.Join(resolveDiscoveryDir(LauncherOptions{}), fmt.Sprintf("instance-%d", boundPort))
+			chromeArgs = append([]string{"--user-data-dir=" + opts.UserDataDir}, chromeArgs...)
+		}
+	}
+
 	discoveryDir := resolveDiscoveryDir(opts)
 	_ = os.MkdirAll(discoveryDir, 0o755)
 
-	chromeArgs := append([]string(nil), spec.Args...)
 	hasDebugPort := hasArgPrefix(chromeArgs, "--remote-debugging-port")
 	hasDebugPipe := hasArgPrefix(chromeArgs, "--remote-debugging-pipe")
 
@@ -125,6 +213,9 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 	cmd.Env = env
 
 	if err := cmd.Start(); err != nil {
+		if ln != nil {
+			_ = ln.Close()
+		}
 		if usePipe {
 			pipeHandle.closeAll()
 		}
@@ -153,16 +244,11 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 	}
 	ctrlCancel()
 
-	// Bind MCP port (default 10787, auto-scanning up to MCPMaxPorts=9).
-	// If all candidate ports are occupied, log clearly and keep supervising the browser without crashing it.
 	var (
 		httpSrv *http.Server
 		mcpSrv  *mcp.Server
 	)
-	ln, boundPort, bindErr := mcp.BindMCPPort(opts.MCPPort, opts.MCPMaxPorts)
-	if bindErr != nil {
-		fmt.Fprintf(os.Stderr, "argentum: MCP server not started (browser remains running): %v\n", bindErr)
-	} else {
+	if ln != nil {
 		baseURL := fmt.Sprintf("http://127.0.0.1:%d", boundPort)
 		mcpURL := baseURL + "/mcp"
 		mcpSrv = mcp.NewServer(mcp.ServerConfig{
