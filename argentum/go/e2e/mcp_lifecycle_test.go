@@ -193,6 +193,30 @@ func TestMCP_WindowReuseAndNewInstanceAndStdioAutoStart(t *testing.T) {
 	}
 }
 
+// Headless Chromium opens an Incognito window when --user-data-dir is absent, so
+// a regular-profile tab must not be inserted into it.
+func TestMCP_HeadlessDefaultProfileCreatesTabs(t *testing.T) {
+	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
+		MCPPort:            0,
+		WaitForMCP:         true,
+		Headless:           true,
+		DefaultUserDataDir: true,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	for _, agent := range []string{"agent-default", "agent-isolated"} {
+		c := newInitializedMCPClient(t, ctx, inst, agent, "t1")
+		var tab struct {
+			TabID string `json:"tab_id"`
+		}
+		res := mustCallToolJSON(t, ctx, c, "tab_create", map[string]any{"url": "about:blank"}, &tab)
+		if res.IsError || tab.TabID == "" {
+			t.Fatalf("%s: tab_create failed: %+v", agent, res)
+		}
+	}
+}
+
 func TestMCP_DisableMCPFlag(t *testing.T) {
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		DisableMCP: true,
