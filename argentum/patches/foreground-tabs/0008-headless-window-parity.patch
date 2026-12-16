@@ -1,0 +1,63 @@
+--- a/chrome/app/chrome_main.cc
++++ b/chrome/app/chrome_main.cc
+@@ -28,6 +28,7 @@
+ #include "chrome/common/chrome_result_codes.h"
+ #include "chrome/common/chrome_switches.h"
+ #include "components/argentum/mask_config.h"
++#include "components/headless/command_handler/headless_command_handler.h"  // nogncheck
+ #include "content/public/app/content_main.h"
+ #include "content/public/common/content_switches.h"
+ #include "partition_alloc/buildflags.h"
+@@ -202,7 +203,10 @@
+   // Chrome-specific process modes.
+   std::unique_ptr<headless::HeadlessModeHandle> headless_mode_handle;
+   if (headless::IsHeadlessMode()) {
+-    if (command_line->GetArgs().size() > 1) {
++    // Only one-shot commands such as --dump-dom are limited to a single target.
++    if (command_line->GetArgs().size() > 1 &&
++        headless::HeadlessCommandHandler::HasHeadlessCommandSwitches(
++            *command_line)) {
+       LOG(ERROR) << "Multiple targets are not supported in headless mode.";
+       return CHROME_RESULT_CODE_UNSUPPORTED_PARAM;
+     }
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -214,6 +214,7 @@
+ #include "chrome/browser/metrics/desktop_session_duration/desktop_session_duration_tracker.h"
+ #include "chrome/browser/metrics/desktop_session_duration/touch_ui_controller_stats_tracker.h"
+ #include "chrome/browser/profiles/profile_activity_metrics_recorder.h"
++#include "components/headless/command_handler/headless_command_handler.h"  // nogncheck
+ #include "components/headless/select_file_dialog/headless_select_file_dialog.h"
+ #include "ui/base/pointer/touch_ui_controller.h"
+ #include "ui/gfx/switches.h"
+@@ -627,11 +628,11 @@
+     return false;
+   }
+ 
+-  // Drop the request if headless mode is in effect or the request is from
+-  // a headless Chrome process.
++  // Drop one-shot headless commands such as --dump-dom, which need their own
++  // process. Other requests open in this browser, headless or not.
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+-  if (headless::IsHeadlessMode() ||
+-      command_line.HasSwitch(switches::kHeadless)) {
++  if (headless::HeadlessCommandHandler::HasHeadlessCommandSwitches(
++          command_line)) {
+     return false;
+   }
+ #endif
+--- a/chrome/browser/first_run/first_run.cc
++++ b/chrome/browser/first_run/first_run.cc
+@@ -368,7 +368,11 @@
+ #endif
+ 
+ void CreateSentinelIfNeeded() {
+-  if (IsChromeFirstRun()) {
++  // Headless suppresses the first run UI, but the profile is still used. Without
++  // a sentinel, its next windowed launch would show first run tabs instead of
++  // restoring the session.
++  if (IsChromeFirstRun() ||
++      (headless::IsHeadlessMode() && !IsFirstRunSentinelPresent())) {
+     auto sentinel_creation_result = CreateSentinel();
+     startup_metric_utils::GetBrowser().RecordFirstRunSentinelCreation(
+         sentinel_creation_result);
