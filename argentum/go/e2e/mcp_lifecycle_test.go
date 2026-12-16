@@ -17,7 +17,6 @@ func TestMCP_BrowserSpawnsSidecarAndCustomPort(t *testing.T) {
 	port := allocateFreePort(t)
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort:    port,
-		Caps:       "all",
 		WaitForMCP: true,
 		Headless:   true,
 	})
@@ -80,7 +79,6 @@ func TestMCP_PortBusyAutoIncrementsToNextFree(t *testing.T) {
 	// 1) Busy P and P+1 -> sidecar automatically falls back to P+2.
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort:    basePort,
-		Caps:       "core",
 		WaitForMCP: true,
 		Headless:   true,
 	})
@@ -120,10 +118,9 @@ func TestMCP_DisableMCPFlag(t *testing.T) {
 	}
 }
 
-func TestMCP_CapabilityFlagsGating(t *testing.T) {
+func TestMCP_AllToolsAvailableWithoutCapabilityFlags(t *testing.T) {
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort:    0,
-		Caps:       "core",
 		WaitForMCP: true,
 		Headless:   true,
 	})
@@ -135,20 +132,23 @@ func TestMCP_CapabilityFlagsGating(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
+	seen := make(map[string]bool, len(tools))
 	for _, tl := range tools {
-		if tl.Name == "stream_video_start" || tl.Name == "network_requests" {
-			t.Fatalf("unexpected gated tool %q in core mode", tl.Name)
+		seen[tl.Name] = true
+	}
+	for _, want := range []string{"stream_video_start", "network_requests", "input_sequence", "cookies_get", "console_messages", "argentum_stealth_status"} {
+		if !seen[want] {
+			t.Fatalf("expected tool %q to be listed without --mcp-caps", want)
 		}
 	}
-	if _, err := c.CallTool(ctx, "stream_video_start", nil); err == nil {
-		t.Fatal("expected error calling gated media tool in core mode")
+	if _, err := c.CallTool(ctx, "argentum_stealth_status", nil); err != nil {
+		t.Fatalf("expected stealth tool to succeed without --mcp-caps: %v", err)
 	}
 }
 
 func TestMCP_NoOpenDebugPort(t *testing.T) {
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort:    0,
-		Caps:       "core",
 		WaitForMCP: true,
 		Headless:   true,
 	})

@@ -17,7 +17,6 @@ func TestMCP_CoreSnapshotNetworkStorageDevtoolsPDF(t *testing.T) {
 
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort:    0,
-		Caps:       "all",
 		WaitForMCP: true,
 		Headless:   true,
 	})

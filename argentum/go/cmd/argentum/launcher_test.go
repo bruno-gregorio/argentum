@@ -155,7 +155,6 @@ func TestParseFlagsMCP(t *testing.T) {
 		"--user-data-dir=/tmp/arg-prof",
 		"--mcp-port=10800",
 		"--mcp-max-ports", "5",
-		"--mcp-caps=media,network",
 		"--mcp-allow-upload-dir=/tmp/uploads",
 		"--mcp-download-dir=/tmp/downloads",
 		"--mcp-max-sessions=12",
@@ -174,7 +173,7 @@ func TestParseFlagsMCP(t *testing.T) {
 	if opts.MCPPort != 10800 || opts.MCPMaxPorts != 5 || !opts.HasMCPPort {
 		t.Fatalf("unexpected MCP port opts: %+v", opts)
 	}
-	if opts.UserDataDir != "/tmp/arg-prof" || len(opts.MCPCaps) != 1 || opts.MCPCaps[0] != "media,network" {
+	if opts.UserDataDir != "/tmp/arg-prof" {
 		t.Fatalf("unexpected MCP opts: %+v", opts)
 	}
 	if opts.MCPDownloadDir != "/tmp/downloads" || opts.MCPMaxSessions != 12 || opts.MCPMaxTabsAgent != 4 || opts.MCPMaxTotalTabs != 20 {

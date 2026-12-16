@@ -20,7 +20,6 @@ func TestMCP_ScreenshotsFormatsAndOnDemandVideoStream(t *testing.T) {
 
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort:    0,
-		Caps:       "all",
 		WaitForMCP: true,
 		Headless:   true,
 	})
@@ -145,7 +144,6 @@ func TestMCP_NativeWebMVP9AndAV1VideoStream(t *testing.T) {
 
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort:    0,
-		Caps:       "all",
 		WaitForMCP: true,
 		Headless:   true,
 	})
@@ -241,7 +239,6 @@ func TestMCP_ScreenshotResizePresets(t *testing.T) {
 
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort:    0,
-		Caps:       "all",
 		WaitForMCP: true,
 		Headless:   true,
 	})

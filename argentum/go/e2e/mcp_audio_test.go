@@ -20,7 +20,6 @@ func TestMCP_AudioStreamStrictlyOnDemand(t *testing.T) {
 
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort:    0,
-		Caps:       "all",
 		WaitForMCP: true,
 		Headless:   true,
 	})
@@ -83,7 +82,6 @@ func TestMCP_TabAudioLoopbackWhileMuted(t *testing.T) {
 
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort:    0,
-		Caps:       "all",
 		WaitForMCP: true,
 		Headless:   true,
 	})

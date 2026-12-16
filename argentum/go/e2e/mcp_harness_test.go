@@ -63,7 +63,6 @@ type mcpLaunchConfig struct {
 	MCPPort     int
 	MCPMaxPorts int
 	DisableMCP  bool
-	Caps        string
 	ExtraArgs   []string
 	Env         []string
 	WaitForMCP  bool
@@ -95,9 +94,6 @@ func launchArgentumWithMCP(t *testing.T, cfg mcpLaunchConfig) *mcpBrowserInstanc
 		args = append(args, fmt.Sprintf("--mcp-port=%d", cfg.MCPPort))
 		if cfg.MCPMaxPorts > 0 {
 			args = append(args, fmt.Sprintf("--mcp-max-ports=%d", cfg.MCPMaxPorts))
-		}
-		if cfg.Caps != "" {
-			args = append(args, "--mcp-caps="+cfg.Caps)
 		}
 	}
 	args = append(args, cfg.ExtraArgs...)
