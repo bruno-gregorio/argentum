@@ -14,3 +14,4 @@ __pycache__/
 
 # Argentum uv virtual environment
 /.venv
+/.pytest_cache
