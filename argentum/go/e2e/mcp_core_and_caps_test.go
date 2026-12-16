@@ -130,14 +130,14 @@ func TestMCP_CoreSnapshotNetworkStorageDevtoolsPDF(t *testing.T) {
 	if strings.Contains(xmlText, "<script") || strings.Contains(xmlText, "<style") {
 		t.Fatalf("expected <script> and <style> to be pruned from DOM mirror")
 	}
-	re := regexp.MustCompile(`<button[^>]*data-ag-ref="(d[0-9]+)"[^>]*id="btn-download"`)
+	re := regexp.MustCompile(`<button[^>]*data-ag-ref="(d[0-9]+)"[^>]*id="btn-alert"`)
 	m := re.FindStringSubmatch(xmlText)
 	if len(m) < 2 {
-		reAlt := regexp.MustCompile(`<button[^>]*id="btn-download"[^>]*data-ag-ref="(d[0-9]+)"`)
+		reAlt := regexp.MustCompile(`<button[^>]*id="btn-alert"[^>]*data-ag-ref="(d[0-9]+)"`)
 		m = reAlt.FindStringSubmatch(xmlText)
 	}
 	if len(m) < 2 {
-		t.Fatalf("could not find #btn-download with data-ag-ref in XML mirror")
+		t.Fatalf("could not find #btn-alert with data-ag-ref in XML mirror")
 	}
 	btnRef := m[1]
 	mustCallToolJSON(t, ctx, c, "element_box", map[string]any{"tab_id": tab.ID, "ref": btnRef}, nil)
