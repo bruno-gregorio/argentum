@@ -8,10 +8,13 @@ Two independent switches are enabled by default in Argentum builds and can be di
 
 - **Foreground tab behavior (`--all-tabs-foreground`)**: Keeps all tabs visible (`visibilityState === "visible"`), focused (`document.hasFocus()`), unoccluded, unthrottled, and immune to tab discarding/freezing; disable with `--disable-all-tabs-foreground` or `--all-tabs-foreground=0`.
 - **OS focus stealing prevention (`--disable-focus-stealing`)**: Converts window activation requests (`Widget::Show`, `Widget::Activate`, CDP `BringToFront`/`ActivateTarget`, `window.focus()`) into inactive show operations whenever Argentum is not already the active OS application; disable with `--allow-focus-stealing` or `--disable-focus-stealing=0`.
+- **Headless hardware GPU acceleration (default on)**: Keeps hardware GPU acceleration enabled in headless mode instead of appending `--disable-gpu`, using surfaceless ANGLE `gl-egl` on Linux `Ozone/Headless` and native D3D11/Metal on Windows/macOS; override with `--disable-gpu`, `--enable-unsafe-swiftshader`, `--use-gl`, or `--use-angle`.
 
 ## Patch Layering
 
 All patches live additively under `argentum/patches/foreground-tabs/` and register in `argentum/patches/series` after `stealth/`:
+
+- **Headless GPU default (`0000-enable-headless-gpu-by-default.patch`)**: Updates `ConfigureHeadlessSwiftShaderCommandLine` and its callers in `headless_mode_init.cc` / `headless_content_main_delegate.cc` to keep hardware GPU acceleration enabled by default in headless mode (selecting surfaceless ANGLE `gl-egl` on Linux `Ozone/Headless` when no `--use-gl`/`--use-angle` is specified) while still honoring `--disable-gpu` and `--enable-unsafe-swiftshader`.
 
 - **Visibility (`0001-all-tabs-visible.patch`)**: Treats every `WebContentsImpl` as visibly captured when `--all-tabs-foreground` is active.
 - **Page focus (`0002-always-focused-pages.patch`)**: Initializes `RenderWidgetHostImpl` with internal focus emulation enabled and blocks page-level `Blur()`, `SetPageFocus(false)`, and `SetActive(false)` transitions.

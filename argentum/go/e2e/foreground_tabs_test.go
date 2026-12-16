@@ -6,6 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -359,4 +363,84 @@ func TestForegroundTabs_SustainedBackgroundDOMMutationsDoNotCrash(t *testing.T) 
 	if err != nil || len(png) < 1024 {
 		t.Fatalf("p0 screenshot failed: len=%d err=%v", len(png), err)
 	}
+}
+
+func TestForegroundTabs_HeadlessHardwareGPUEnabledByDefault(t *testing.T) {
+	srv := httptest.NewServer(detectserver.NewHandler())
+	defer srv.Close()
+
+	bin := resolveBrowserBinary(t)
+	pageURL := srv.URL + "/sites/foreground-tabs"
+
+	t.Run("default_headless_hardware_gpu", func(t *testing.T) {
+		var env []string
+		if runtime.GOOS == "linux" {
+			env = []string{"DISPLAY=", "WAYLAND_DISPLAY="}
+		}
+		browser := launchBinaryWithArgs(t, bin, env, nil, false, 25*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		p, err := browser.NewPage(ctx, false)
+		if err != nil {
+			t.Fatalf("NewPage: %v", err)
+		}
+		if err := p.Navigate(ctx, pageURL); err != nil {
+			t.Fatalf("Navigate: %v", err)
+		}
+		waitForFGProbe(t, ctx, p)
+
+		if runtime.GOOS == "linux" {
+			nodes, _ := filepath.Glob("/dev/dri/renderD*")
+			if len(nodes) == 0 {
+				t.Skip("no /dev/dri render node available for hardware WebGL assertion")
+			}
+		}
+
+		raw, err := p.Evaluate(ctx, `(() => {
+			const c = document.createElement("canvas");
+			const gl = c.getContext("webgl2") || c.getContext("webgl");
+			if (!gl) return { webgl2: false, renderer: "" };
+			const ext = gl.getExtension("WEBGL_debug_renderer_info");
+			const renderer = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+			return { webgl2: Boolean(c.getContext("webgl2")), renderer: String(renderer || "") };
+		})()`)
+		if err != nil {
+			t.Fatalf("evaluate WebGL: %v", err)
+		}
+		var res struct {
+			WebGL2   bool   `json:"webgl2"`
+			Renderer string `json:"renderer"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil {
+			t.Fatalf("unmarshal WebGL result (%s): %v", string(raw), err)
+		}
+		low := strings.ToLower(res.Renderer)
+		if !res.WebGL2 || res.Renderer == "" || strings.Contains(low, "swiftshader") || strings.Contains(low, "llvmpipe") {
+			t.Fatalf("expected hardware GPU WebGL2 by default in headless mode, got webgl2=%v renderer=%q", res.WebGL2, res.Renderer)
+		}
+	})
+
+	t.Run("explicit_disable_gpu_honored", func(t *testing.T) {
+		browser := launchBinaryWithArgs(t, bin, nil, []string{"--disable-gpu"}, false, 25*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		p, err := browser.NewPage(ctx, false)
+		if err != nil {
+			t.Fatalf("NewPage: %v", err)
+		}
+		if err := p.Navigate(ctx, pageURL); err != nil {
+			t.Fatalf("Navigate: %v", err)
+		}
+		waitForFGProbe(t, ctx, p)
+
+		raw, err := p.Evaluate(ctx, `document.createElement("canvas").getContext("webgl") === null`)
+		if err != nil {
+			t.Fatalf("evaluate WebGL with --disable-gpu: %v", err)
+		}
+		if string(raw) != "true" {
+			t.Fatalf("expected WebGL context to be null with --disable-gpu, got %s", string(raw))
+		}
+	})
 }
