@@ -4,13 +4,11 @@
 from __future__ import annotations
 
 import argparse
-import os
-import re
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+from patch_checks import validate_patch_root
 from squash_common import (
     SquashBranchEntry,
     SquashError,
@@ -32,7 +30,6 @@ from squash_common import (
 )
 
 _CONFLICT_MARKER_RE = r"^(<{7} |={7}$|>{7} )"
-_DIFF_SECTION_HDR_RE = re.compile(r"^--- ([^\t\n ]+)[^\n]*\n\+\+\+ ([^\t\n ]+)[^\n]*\n", re.M)
 
 
 class CheckReport:
@@ -80,160 +77,25 @@ def _check_conflict_markers(
         report.ok("Conflict markers", f"clean across {len(refs)} refs")
 
 
-def _norm_patch_path(raw: str) -> str | None:
-    if raw == "/dev/null":
-        return None
-    parts = Path(raw).parts
-    return str(Path(*parts[1:])) if len(parts) > 1 else raw
-
-
-def _split_patch_sections(patch_text: str) -> list[tuple[str | None, str | None, str]]:
-    matches = list(_DIFF_SECTION_HDR_RE.finditer(patch_text))
-    sections: list[tuple[str | None, str | None, str]] = []
-    for i, m in enumerate(matches):
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(patch_text)
-        chunk = patch_text[m.start() : end]
-        sections.append((_norm_patch_path(m.group(1)), _norm_patch_path(m.group(2)), chunk))
-    return sections
-
-
-def _parse_series(series_file: Path) -> list[str]:
-    entries: list[str] = []
-    for raw in series_file.read_text(encoding="utf-8").splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if line:
-            entries.append(line)
-    return entries
-
-
-def _check_patches(root: Path, report: CheckReport, chromium_src: Path | None = None) -> None:
-    third_party = root / "devutils" / "third_party"
-    if str(third_party) not in sys.path:
-        sys.path.insert(0, str(third_party))
-    import unidiff  # pylint: disable=import-error,import-outside-toplevel
-
-    arg_patches = root / "argentum" / "patches"
-    series_files = [arg_patches / "series"] + [arg_patches / os_name / "series" for os_name in ("linux", "macos", "windows")]
-
-    all_referenced: set[str] = set()
-    series_errors: list[str] = []
-    os_entries: dict[str, list[Path]] = {}
-
-    for sfile in series_files:
-        if not sfile.is_file():
-            series_errors.append(f"missing series file: {sfile.relative_to(root)}")
-            continue
-        entries = _parse_series(sfile)
-        if len(entries) != len(set(entries)):
-            series_errors.append(f"duplicate entries in {sfile.relative_to(root)}")
-        resolved_list: list[Path] = []
-        for rel in entries:
-            target = sfile.parent / rel
-            if not target.is_file():
-                series_errors.append(f"missing patch {rel} listed in {sfile.relative_to(root)}")
-                continue
-            rel_from_arg = target.relative_to(arg_patches).as_posix()
-            if rel_from_arg in all_referenced:
-                series_errors.append(f"patch referenced twice: {rel_from_arg}")
-            all_referenced.add(rel_from_arg)
-            resolved_list.append(target)
-        key = "common" if sfile.parent == arg_patches else sfile.parent.name
-        os_entries[key] = resolved_list
-
-    on_disk = {p.relative_to(arg_patches).as_posix() for p in arg_patches.rglob("*.patch")}
-    unused = sorted(on_disk - all_referenced)
-    if unused:
-        series_errors.append(f"unused patches under argentum/patches/: {unused}")
-
-    if series_errors:
-        report.fail("Argentum patch series", "; ".join(series_errors))
-        return
-    report.ok("Argentum patch series", f"{len(all_referenced)} patches across 4 series files")
-
-    # Parse every patch with unidiff (upstream + Argentum)
-    parse_errors: list[str] = []
-    patch_dirs = [root / "patches", arg_patches] + [arg_patches / os_name for os_name in ("linux", "macos", "windows")]
-    checked_count = 0
-    for pdir in patch_dirs:
-        sfile = pdir / "series"
-        if not sfile.is_file():
-            continue
-        for rel in _parse_series(sfile):
-            pfile = pdir / rel
-            checked_count += 1
-            text = pfile.read_text(encoding="utf-8")
-            if not text.endswith("\n"):
-                parse_errors.append(f"{pfile.relative_to(root)}: missing trailing newline")
-            try:
-                ps = unidiff.PatchSet.from_filename(str(pfile), encoding="utf-8")
-                for pf in ps:
-                    for h in pf:
-                        if not h.is_valid():
-                            parse_errors.append(f"{pfile.relative_to(root)} ({pf.path}): invalid hunk {h!r}")
-            except Exception as exc:  # pylint: disable=broad-except
-                parse_errors.append(f"{pfile.relative_to(root)}: {exc}")
-
-    if parse_errors:
-        report.fail("Unified diff hunk validation", "; ".join(parse_errors[:5]))
-    else:
-        report.ok("Unified diff hunk validation", f"{checked_count} patches parsed cleanly")
-
-    # Offline inter-patch stacking on newly created files across each OS chain
-    upstream_patches = [root / "patches" / rel for rel in _parse_series(root / "patches" / "series")]
-    stack_errors: list[str] = []
-    for os_name in ("linux", "macos", "windows"):
-        chain = upstream_patches + os_entries.get("common", []) + os_entries.get(os_name, [])
-        with tempfile.TemporaryDirectory() as tmp:
-            tdir = Path(tmp)
-            created_files: set[str] = set()
-            for pfile in chain:
-                sections = _split_patch_sections(pfile.read_text(encoding="utf-8"))
-                for src_f, dst_f, chunk in sections:
-                    if src_f is None and dst_f is not None:
-                        created_files.add(dst_f)
-                    target = dst_f or src_f
-                    if target is None or target not in created_files:
-                        continue
-                    res = subprocess.run(
-                        [
-                            "patch",
-                            "-p1",
-                            "--ignore-whitespace",
-                            "-d",
-                            str(tdir),
-                            "--no-backup-if-mismatch",
-                            "--forward",
-                        ],
-                        input=chunk,
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                    if res.returncode != 0:
-                        detail = (res.stdout + "\n" + res.stderr).strip().splitlines()
-                        msg = " | ".join(detail[-4:]) if detail else f"exit {res.returncode}"
-                        stack_errors.append(f"[{os_name}] {pfile.relative_to(root)} -> {target}: {msg}")
-
-    if stack_errors:
-        report.fail("Offline inter-patch stacking", "; ".join(stack_errors[:5]))
-    else:
-        report.ok("Offline inter-patch stacking", "all newly added files patch cleanly in series order")
-
-    if chromium_src is not None:
-        if not chromium_src.is_dir():
-            report.fail("Chromium source dry-run", f"not a directory: {chromium_src}")
-            return
-        res = subprocess.run(
-            ["uv", "run", str(root / "devutils" / "validate_patches.py"), "-l", str(chromium_src)],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res.returncode != 0:
-            report.fail("Chromium source dry-run", (res.stderr or res.stdout).strip())
-        else:
-            report.ok("Chromium source dry-run", f"validated against {chromium_src}")
+def _check_patches(
+    root: Path,
+    report: CheckReport,
+    *,
+    chromium_src: Path | None = None,
+    warm_patch_cache: bool = False,
+    require_chromium_cache: bool = False,
+) -> None:
+    passes, failures = validate_patch_root(
+        root,
+        repo_root_for_cache=root,
+        explicit_chromium_src=chromium_src,
+        warm_remote=warm_patch_cache,
+        require_chromium_cache=require_chromium_cache,
+    )
+    for label, detail in passes:
+        report.ok(label, detail)
+    for label, detail in failures:
+        report.fail(label, detail)
 
 
 def _resolve_conflicted_tree_in_index(
@@ -483,6 +345,16 @@ def main() -> int:
     parser.add_argument("--patches-only", action="store_true", help="Only validate conflict markers and patch series")
     parser.add_argument("--allow-upstream-edits", action="store_true", help="Do not fail on upstream-owned path edits")
     parser.add_argument("--chromium-src", type=Path, help="Optional unmodified Chromium source tree for full dry-run")
+    parser.add_argument(
+        "--warm-patch-cache",
+        action="store_true",
+        help="Populate build/patch_check_cache/<version>/ from tarball or googlesource if missing",
+    )
+    parser.add_argument(
+        "--require-chromium-cache",
+        action="store_true",
+        help="Fail if pristine Chromium files are not available locally",
+    )
     args = parser.parse_args()
 
     root = repo_root()
@@ -490,9 +362,21 @@ def main() -> int:
 
     if args.patches_only:
         _check_conflict_markers(root, report, refs=None)
-        _check_patches(root, report, chromium_src=args.chromium_src)
+        _check_patches(
+            root,
+            report,
+            chromium_src=args.chromium_src,
+            warm_patch_cache=args.warm_patch_cache,
+            require_chromium_cache=args.require_chromium_cache,
+        )
     else:
-        _check_patches(root, report, chromium_src=args.chromium_src)
+        _check_patches(
+            root,
+            report,
+            chromium_src=args.chromium_src,
+            warm_patch_cache=args.warm_patch_cache,
+            require_chromium_cache=args.require_chromium_cache,
+        )
         _check_branches(
             root,
             report,

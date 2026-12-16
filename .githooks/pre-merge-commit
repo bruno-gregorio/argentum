@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:$PATH"
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+exec uv run "$REPO_ROOT/scripts/git_hook_checks.py" pre-merge-commit "$@"
