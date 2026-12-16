@@ -54,11 +54,17 @@ jobs:
             scripts/build_linux.py \
             scripts/build_macos.py \
             scripts/build_windows.py \
+            scripts/check_squash_stack.py \
             scripts/package_appimage.py \
             scripts/package_macos.py \
-            scripts/package_windows.py
+            scripts/package_windows.py \
+            scripts/rebase_upstream.py \
+            scripts/rebuild_main_squash.py \
+            scripts/squash_common.py \
+            scripts/test_squash_scripts.py
           bash -n scripts/container.sh
           uv run python -c "import xml.etree.ElementTree as ET; ET.parse('assets/branding/argentum-logo.svg')"
+          uv run pytest -p no:cacheprovider scripts/test_squash_scripts.py
 
   validate-config:
     runs-on: ubuntu-latest
@@ -75,32 +81,22 @@ jobs:
         run: uv run ./devutils/validate_config.py
 
       - name: Validate Argentum patch series
-        run: |
-          uv run python -c "
-          from pathlib import Path
-          patches_dir = Path('argentum/patches')
-          series_files = [patches_dir / 'series'] + [patches_dir / os_name / 'series' for os_name in ('linux', 'macos', 'windows')]
-          all_referenced = set()
-          for sfile in series_files:
-              assert sfile.is_file(), f'Missing series file: {sfile}'
-              base = sfile.parent
-              entries = [
-                  line.split('#', 1)[0].strip()
-                  for line in sfile.read_text(encoding='utf-8').splitlines()
-                  if line.split('#', 1)[0].strip()
-              ]
-              assert len(entries) == len(set(entries)), f'Duplicate entries in {sfile}'
-              for rel in entries:
-                  target = base / rel
-                  assert target.is_file(), f'Missing patch in {sfile}: {rel}'
-                  rel_from_root = target.relative_to(patches_dir).as_posix()
-                  assert rel_from_root not in all_referenced, f'Patch referenced twice across series: {rel_from_root}'
-                  all_referenced.add(rel_from_root)
-          on_disk = {p.relative_to(patches_dir).as_posix() for p in patches_dir.rglob('*.patch')}
-          unused = sorted(on_disk - all_referenced)
-          assert not unused, f'Unused patches under argentum/patches/: {unused}'
-          print(f'Verified {len(all_referenced)} Argentum patches across {len(series_files)} series files.')
-          "
+        run: uv run ./scripts/check_squash_stack.py --patches-only
+
+  validate-squash-stack:
+    if: github.ref == 'refs/heads/main' || github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up CI environment
+        uses: ./.github/actions/ci-setup
+
+      - name: Verify squash-stack integrity against origin
+        run: uv run ./scripts/check_squash_stack.py --remote origin
 
   go-cross-platform:
     strategy:
