@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -59,8 +60,51 @@ func TestMCP_BrowserSpawnsSidecarAndCustomPort(t *testing.T) {
 	}
 }
 
-func TestMCP_PortBusyAutoIncrementsToNextFree(t *testing.T) {
-	// Reserve 3 consecutive ports: P, P+1, P+2.
+func TestMCP_WindowReuseAndNewInstanceAndStdioAutoStart(t *testing.T) {
+	port := allocateFreePort(t)
+	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
+		MCPPort:    port,
+		WaitForMCP: true,
+		Headless:   true,
+	})
+
+	// 1) Second launch on the same MCP port without --new-instance exits cleanly (status 0)
+	//    without opening a new browser/sidecar or bumping the port.
+	secondUserData := t.TempDir()
+	secondCmd := exec.Command(inst.LauncherBin,
+		"--argentum-chrome-bin="+resolveBrowserBinary(t),
+		"--user-data-dir="+secondUserData,
+		fmt.Sprintf("--mcp-port=%d", port),
+		"--no-sandbox",
+		"--headless=new",
+		"about:blank",
+	)
+	if out, err := secondCmd.CombinedOutput(); err != nil {
+		t.Fatalf("expected second launch on live Argentum port %d to exit 0, got err=%v\n%s", port, err, string(out))
+	}
+	if _, err := mcp.ReadDiscoveryFile(secondUserData); err == nil {
+		t.Fatal("expected no discovery file for reused-instance no-op launch")
+	}
+
+	// 2) Default launch on a port held by a non-Argentum listener fails without bumping.
+	lnNonArg, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	busyPort := lnNonArg.Addr().(*net.TCPAddr).Port
+	defer func() { _ = lnNonArg.Close() }()
+	failCmd := exec.Command(inst.LauncherBin,
+		"--argentum-chrome-bin="+resolveBrowserBinary(t),
+		"--user-data-dir="+t.TempDir(),
+		fmt.Sprintf("--mcp-port=%d", busyPort),
+		"--no-sandbox",
+		"--headless=new",
+	)
+	if err := failCmd.Run(); err == nil {
+		t.Fatalf("expected launch without --new-instance on non-Argentum port %d to fail", busyPort)
+	}
+
+	// 3) With --new-instance, busy P and P+1 bump to P+2 and start a separate instance.
 	ln0, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -76,23 +120,24 @@ func TestMCP_PortBusyAutoIncrementsToNextFree(t *testing.T) {
 		_ = ln1.Close()
 	}()
 
-	// 1) Busy P and P+1 -> sidecar automatically falls back to P+2.
-	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
+	instBump := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort:    basePort,
+		ExtraArgs:  []string{"--new-instance"},
 		WaitForMCP: true,
 		Headless:   true,
 	})
-	if inst.Discovery.Port != basePort+2 {
-		t.Fatalf("expected fallback port %d, got %d", basePort+2, inst.Discovery.Port)
+	if instBump.Discovery.Port != basePort+2 {
+		t.Fatalf("expected --new-instance fallback port %d, got %d", basePort+2, instBump.Discovery.Port)
 	}
 
-	// 2) Exhausted --mcp-max-ports=2 -> MCP fails cleanly while browser stays alive.
+	// 4) Exhausted --mcp-max-ports with --new-instance keeps browser running cleanly.
 	ln2, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", basePort+2))
 	if err == nil {
 		defer func() { _ = ln2.Close() }()
 		instFail := launchArgentumWithMCP(t, mcpLaunchConfig{
 			MCPPort:     basePort,
 			MCPMaxPorts: 3,
+			ExtraArgs:   []string{"--new-instance"},
 			WaitForMCP:  false,
 			Headless:    true,
 		})
@@ -103,6 +148,48 @@ func TestMCP_PortBusyAutoIncrementsToNextFree(t *testing.T) {
 		if instFail.Cmd.ProcessState != nil && instFail.Cmd.ProcessState.Exited() {
 			t.Fatalf("browser should remain running when MCP port binding fails")
 		}
+	}
+
+	// 5) --mcp-stdio against a free port auto-starts an Argentum instance and serves MCP over stdio.
+	stdioPort := allocateFreePort(t)
+	stdioDir := t.TempDir()
+	t.Cleanup(func() {
+		if info, err := mcp.ReadDiscoveryFile(stdioDir); err == nil {
+			if info.BrowserPID > 0 {
+				if p, err := os.FindProcess(info.BrowserPID); err == nil {
+					_ = p.Kill()
+				}
+			}
+			if info.PID > 0 {
+				if p, err := os.FindProcess(info.PID); err == nil {
+					_ = p.Kill()
+				}
+			}
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+
+	stdioCmd := exec.Command(inst.LauncherBin,
+		"--mcp-stdio",
+		"--argentum-chrome-bin="+resolveBrowserBinary(t),
+		"--user-data-dir="+stdioDir,
+		fmt.Sprintf("--mcp-port=%d", stdioPort),
+		"--mcp-agent-id=agent-autostart",
+		"--no-sandbox",
+		"--headless=new",
+	)
+	cAuto, err := mcp.NewStdioClient(stdioCmd)
+	if err != nil {
+		t.Fatalf("NewStdioClient auto-start: %v", err)
+	}
+	defer func() { _ = cAuto.Close() }()
+	if err := cAuto.Initialize(ctx); err != nil {
+		t.Fatalf("Initialize auto-started stdio: %v", err)
+	}
+	tools, err := cAuto.ListTools(ctx)
+	if err != nil || len(tools) < 15 {
+		t.Fatalf("ListTools via auto-started stdio: len=%d err=%v", len(tools), err)
 	}
 }
 

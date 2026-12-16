@@ -1,10 +1,12 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -106,6 +108,78 @@ func ReadDiscoveryFile(userDataDir string) (DiscoveryInfo, error) {
 		return DiscoveryInfo{}, err
 	}
 	return info, nil
+}
+
+// PortProbeStatus classifies whether a loopback TCP port is free, held by a live Argentum MCP server, or held by another process.
+type PortProbeStatus int
+
+const (
+	PortFree PortProbeStatus = iota
+	PortLiveArgentum
+	PortOccupiedOther
+)
+
+// ProbeMCPPort checks whether 127.0.0.1:<port> is free, served by a live Argentum MCP server, or occupied by another process.
+func ProbeMCPPort(ctx context.Context, port int) PortProbeStatus {
+	if port <= 0 || port > 65535 {
+		return PortFree
+	}
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	d := net.Dialer{Timeout: 200 * time.Millisecond}
+	conn, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return PortFree
+	}
+	_ = conn.Close()
+
+	reqCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, fmt.Sprintf("http://%s/healthz", addr), nil)
+	if err != nil {
+		return PortOccupiedOther
+	}
+	resp, err := (&http.Client{Timeout: 400 * time.Millisecond}).Do(req)
+	if err != nil {
+		return PortOccupiedOther
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return PortOccupiedOther
+	}
+	var payload map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return PortOccupiedOther
+	}
+	okVal, _ := payload["ok"].(bool)
+	if !okVal {
+		return PortOccupiedOther
+	}
+	if srv, _ := payload["server"].(string); srv == "argentum-mcp" {
+		return PortLiveArgentum
+	}
+	if _, hasVideo := payload["video_capturers"]; hasVideo {
+		return PortLiveArgentum
+	}
+	return PortOccupiedOther
+}
+
+// WaitForLiveArgentum polls ProbeMCPPort until PortLiveArgentum is observed or timeout expires.
+func WaitForLiveArgentum(ctx context.Context, port int, timeout time.Duration) PortProbeStatus {
+	deadline := time.Now().Add(timeout)
+	for {
+		st := ProbeMCPPort(ctx, port)
+		if st == PortLiveArgentum {
+			return st
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return st
+		}
+		select {
+		case <-ctx.Done():
+			return ProbeMCPPort(context.Background(), port)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // RemoveDiscoveryFile removes userDataDir/argentum-mcp.json if present.
