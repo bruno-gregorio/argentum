@@ -114,7 +114,7 @@ Query [docs/argentum/building.md](docs/argentum/building.md) and [docs/argentum/
 - [docs/argentum/architecture.md](docs/argentum/architecture.md) — Ownership boundaries and additive patch/runtime layering.
 - [docs/argentum/rebasing.md](docs/argentum/rebasing.md) — `master`/`main` branching model, registered squashable feature branches, and upstream syncing.
 - [docs/argentum/branding.md](docs/argentum/branding.md) — Canonical logo assets, color palette, and `scripts/apply_branding.py`.
-- [docs/argentum/contributing.md](docs/argentum/contributing.md) — Branch rules, commit hygiene, and local validation checks.
+- [docs/argentum/contributing.md](docs/argentum/contributing.md) — Git hooks setup, squash-only `main` etiquette, branch rules, and local validation checks.
 - [SUPPORT.md](SUPPORT.md) — Pre-report checks and issue routing between Argentum, `ungoogled-chromium`, and Chromium.
 
 ## Upstream Reference Documentation
