@@ -61,7 +61,7 @@
 +
 --- /dev/null
 +++ b/components/argentum/foreground_switches/foreground_switches.cc
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,81 @@
 +// Copyright 2026 The Argentum Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -133,6 +133,11 @@
 +}
 +
 +bool ShouldSuppressOSWindowActivation() {
++  // Headless windows have no OS focus to steal, and nothing else activates them.
++  if (base::CommandLine::InitializedForCurrentProcess() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("headless")) {
++    return false;
++  }
 +  return IsFocusStealingDisabled() && !IsAnyBrowserWidgetActive();
 +}
 +
