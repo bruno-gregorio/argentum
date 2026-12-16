@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -143,5 +144,71 @@ func TestScreenshotResolutionValidation(t *testing.T) {
 	}
 	if _, err := c.CallTool(ctx, "screenshot", map[string]any{"resolution": "bogus-res"}); err == nil {
 		t.Fatal("expected unsupported resolution preset to fail")
+	}
+}
+
+func TestDOMMirrorLifecycleAndCleanup(t *testing.T) {
+	mirrorDir := t.TempDir()
+	srv := NewServer(ServerConfig{DOMMirrorDir: mirrorDir})
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	c := NewHTTPClient(ts.URL+"/mcp", "agent-dom", "task-1")
+	if err := c.Initialize(ctx); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+
+	res, err := c.CallTool(ctx, "tab_create", map[string]any{"url": "about:blank"})
+	if err != nil {
+		t.Fatalf("tab_create: %v", err)
+	}
+	_ = res
+
+	syncRes, err := c.CallTool(ctx, "dom_mirror", nil)
+	if err != nil {
+		t.Fatalf("dom_mirror sync: %v", err)
+	}
+	path, _ := syncRes.StructuredContent.(map[string]any)["path"].(string)
+	uri, _ := syncRes.StructuredContent.(map[string]any)["uri"].(string)
+	if path == "" || uri == "" {
+		t.Fatalf("expected path and uri from dom_mirror, got %+v", syncRes.StructuredContent)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat(%s): %v", path, err)
+	}
+	if st.Mode().Perm()&0o222 != 0 {
+		t.Fatalf("expected read-only mirror file, got mode %o", st.Mode().Perm())
+	}
+
+	contents, err := c.ReadResource(ctx, uri)
+	if err != nil || len(contents) == 0 || !strings.Contains(contents[0].Text, "READ-ONLY Argentum DOM mirror") {
+		t.Fatalf("unexpected ReadResource(%s): %+v (err=%v)", uri, contents, err)
+	}
+
+	// Explicit clear removes the file.
+	if _, err := c.CallTool(ctx, "dom_mirror", map[string]any{"action": "clear"}); err != nil {
+		t.Fatalf("dom_mirror clear: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected mirror file removed on clear, stat err=%v", err)
+	}
+
+	// Re-sync then close client session -> disconnect cleanup must remove it automatically.
+	if _, err := c.CallTool(ctx, "dom_mirror", nil); err != nil {
+		t.Fatalf("dom_mirror re-sync: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("expected mirror file recreated: %v", err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("client Close: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected mirror file removed on agent disconnect, stat err=%v", err)
 	}
 }

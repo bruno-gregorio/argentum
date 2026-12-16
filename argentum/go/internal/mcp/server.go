@@ -19,6 +19,7 @@ import (
 
 	"github.com/bruno-gregorio/argentum/argentum/go/internal/cdp"
 	"github.com/bruno-gregorio/argentum/argentum/go/internal/control"
+	"github.com/bruno-gregorio/argentum/argentum/go/internal/dommirror"
 	"github.com/bruno-gregorio/argentum/argentum/go/internal/events"
 	"github.com/bruno-gregorio/argentum/argentum/go/internal/input"
 	"github.com/bruno-gregorio/argentum/argentum/go/internal/media"
@@ -33,6 +34,7 @@ type ServerConfig struct {
 	BaseURL           string
 	AllowUploadDirs   []string
 	DownloadDir       string
+	DOMMirrorDir      string
 	Quotas            session.Quotas
 	DefaultAgentID    string
 	DefaultStealthOn  bool
@@ -93,18 +95,23 @@ type pendingAuth struct {
 }
 
 type tabRuntimeState struct {
-	mu          sync.Mutex
-	refs        map[string]int64 // "e1" -> backendDOMNodeId
-	netLogs     []netRequestEntry
-	consoleLogs []consoleEntry
-	tracingData []json.RawMessage
-	tracingDone chan struct{}
-	networkOn   bool
-	consoleOn   bool
-	fetchOn     bool
-	vpW         float64
-	vpH         float64
-	vpAt        time.Time
+	mu             sync.Mutex
+	refs           map[string]int64 // "e1"/"d1" -> backendDOMNodeId
+	netLogs        []netRequestEntry
+	consoleLogs    []consoleEntry
+	tracingData    []json.RawMessage
+	tracingDone    chan struct{}
+	networkOn      bool
+	consoleOn      bool
+	fetchOn        bool
+	vpW            float64
+	vpH            float64
+	vpAt           time.Time
+	domMirrorPath  string
+	domMirrorRev   int64
+	domMirrorLive  bool
+	domMirrorPrune bool
+	domMirrorTimer *time.Timer
 }
 
 func newTabRuntimeState() *tabRuntimeState {
@@ -123,8 +130,10 @@ type Server struct {
 	events   *events.Broker
 	media    *media.Manager
 
-	downloadDir string
-	unsubCDP    func()
+	downloadDir      string
+	domMirrorDir     string
+	ownsDOMMirrorDir bool
+	unsubCDP         func()
 	unsubCtrl   func()
 
 	mu          sync.RWMutex
@@ -149,6 +158,13 @@ func NewServer(cfg ServerConfig) *Server {
 			cfg.DownloadDir = tmp
 		}
 	}
+	ownsDOMMirrorDir := false
+	if cfg.DOMMirrorDir == "" {
+		if tmp, err := os.MkdirTemp("", "argentum-mcp-dom-*"); err == nil {
+			cfg.DOMMirrorDir = tmp
+			ownsDOMMirrorDir = true
+		}
+	}
 	if cfg.DefaultAgentID == "" {
 		cfg.DefaultAgentID = "default"
 	}
@@ -160,9 +176,11 @@ func NewServer(cfg ServerConfig) *Server {
 		cfg:         cfg,
 		browser:     cfg.Browser,
 		ctrl:        cfg.Control,
-		events:      events.NewBroker(pol),
-		downloadDir: cfg.DownloadDir,
-		mcpSessions: make(map[string]*mcpSession),
+		events:           events.NewBroker(pol),
+		downloadDir:      cfg.DownloadDir,
+		domMirrorDir:     cfg.DOMMirrorDir,
+		ownsDOMMirrorDir: ownsDOMMirrorDir,
+		mcpSessions:      make(map[string]*mcpSession),
 		tabRuntime:  make(map[string]*tabRuntimeState),
 		choosers:    make(map[string]*pendingChooser),
 		auths:       make(map[string]*pendingAuth),
@@ -199,6 +217,7 @@ func (s *Server) Close() {
 	if s.unsubCtrl != nil {
 		s.unsubCtrl()
 	}
+	s.clearAllDOMMirrors()
 	s.mu.Lock()
 	for _, ms := range s.mcpSessions {
 		ms.close()
@@ -571,6 +590,12 @@ func (s *Server) handleCDPEvent(method, sessionID string, params json.RawMessage
 		if json.Unmarshal(params, &p) == nil && p.Frame.ParentID == "" && p.Frame.URL != "" {
 			s.sessions.UpdateTabMeta(tab.ID, func(t *session.Tab) { t.URL = p.Frame.URL })
 		}
+		s.scheduleDOMMirrorSync(tab)
+
+	case "DOM.documentUpdated", "DOM.childNodeInserted", "DOM.childNodeRemoved", "DOM.attributeModified", "DOM.characterDataModified":
+		if hasTab {
+			s.scheduleDOMMirrorSync(tab)
+		}
 
 	case "Target.targetInfoChanged":
 		var p struct {
@@ -814,6 +839,7 @@ func (s *Server) disconnectSession(ms *mcpSession) {
 	if !stillActive {
 		ownedTabs := s.sessions.CleanupAgent(ms.AgentID)
 		for _, tid := range ownedTabs {
+			s.clearTabDOMMirror(tid)
 			if tb, err := s.sessions.GetTabForAgent(tid, ms.AgentID, true); err == nil {
 				_, _ = s.input.ReleaseAllKeys(context.Background(), input.TabRef{
 					TabID:        tb.ID,
@@ -1061,17 +1087,30 @@ func (s *Server) handleRequest(ctx context.Context, ms *mcpSession, req RPCReque
 		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: res}
 
 	case "resources/list":
+		resources := []ResourceDef{
+			{URI: "argentum://tabs", Name: "Tabs", Description: "Tabs visible to current agent", MimeType: "application/json"},
+			{URI: "argentum://sessions", Name: "Sessions", Description: "Active isolated agent sessions", MimeType: "application/json"},
+			{URI: "argentum://events/pending", Name: "Pending Events", Description: "Unresolved dialogs, file choosers, permissions, and auth prompts", MimeType: "application/json"},
+			{URI: "argentum://downloads", Name: "Downloads", Description: "Downloads tracked for current agent", MimeType: "application/json"},
+		}
+		for _, tb := range s.sessions.ListTabs(ms.AgentID, "", ms.IsAdmin) {
+			rt := s.runtimeFor(tb.ID)
+			rt.mu.Lock()
+			hasMirror := rt.domMirrorPath != ""
+			rt.mu.Unlock()
+			if hasMirror {
+				resources = append(resources, ResourceDef{
+					URI:         "argentum://tabs/" + tb.ID + "/dom.xml",
+					Name:        "DOM XML (" + tb.ID + ")",
+					Description: "Read-only indented XML DOM mirror for tab " + tb.ID,
+					MimeType:    "application/xml",
+				})
+			}
+		}
 		return RPCResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result: map[string]any{
-				"resources": []ResourceDef{
-					{URI: "argentum://tabs", Name: "Tabs", Description: "Tabs visible to current agent", MimeType: "application/json"},
-					{URI: "argentum://sessions", Name: "Sessions", Description: "Active isolated agent sessions", MimeType: "application/json"},
-					{URI: "argentum://events/pending", Name: "Pending Events", Description: "Unresolved dialogs, file choosers, permissions, and auth prompts", MimeType: "application/json"},
-					{URI: "argentum://downloads", Name: "Downloads", Description: "Downloads tracked for current agent", MimeType: "application/json"},
-				},
-			},
+			Result:  map[string]any{"resources": resources},
 		}
 
 	case "resources/read":
@@ -1081,7 +1120,7 @@ func (s *Server) handleRequest(ctx context.Context, ms *mcpSession, req RPCReque
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return RPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32602, Message: err.Error()}}
 		}
-		txt, err := s.readResource(ms, p.URI)
+		txt, mimeType, err := s.readResource(ctx, ms, p.URI)
 		if err != nil {
 			return RPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32002, Message: err.Error()}}
 		}
@@ -1089,7 +1128,7 @@ func (s *Server) handleRequest(ctx context.Context, ms *mcpSession, req RPCReque
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
-				"contents": []ResourceContent{{URI: p.URI, MimeType: "application/json", Text: txt}},
+				"contents": []ResourceContent{{URI: p.URI, MimeType: mimeType, Text: txt}},
 			},
 		}
 
@@ -1158,7 +1197,29 @@ func (s *Server) attachPendingSummary(ms *mcpSession, res *ToolCallResult) {
 	})
 }
 
-func (s *Server) readResource(ms *mcpSession, uri string) (string, error) {
+func (s *Server) readResource(ctx context.Context, ms *mcpSession, uri string) (string, string, error) {
+	if strings.HasPrefix(uri, "argentum://tabs/") && strings.HasSuffix(uri, "/dom.xml") {
+		tabID := strings.TrimSuffix(strings.TrimPrefix(uri, "argentum://tabs/"), "/dom.xml")
+		tab, err := s.sessions.GetTabForAgent(tabID, ms.AgentID, ms.IsAdmin)
+		if err != nil {
+			return "", "", err
+		}
+		rt := s.runtimeFor(tab.ID)
+		rt.mu.Lock()
+		existingPath := rt.domMirrorPath
+		rt.mu.Unlock()
+		if existingPath != "" {
+			if b, rerr := os.ReadFile(existingPath); rerr == nil {
+				return string(b), "application/xml", nil
+			}
+		}
+		_, xmlText, err := s.syncTabDOMMirror(ctx, tab, true, nil)
+		if err != nil {
+			return "", "", err
+		}
+		return xmlText, "application/xml", nil
+	}
+
 	agent := ms.AgentID
 	if ms.IsAdmin {
 		agent = "*"
@@ -1174,13 +1235,177 @@ func (s *Server) readResource(ms *mcpSession, uri string) (string, error) {
 	case "argentum://downloads":
 		v = s.events.ListDownloads(agent)
 	default:
-		return "", fmt.Errorf("unknown resource %q", uri)
+		return "", "", fmt.Errorf("unknown resource %q", uri)
 	}
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return string(b), nil
+	return string(b), "application/json", nil
+}
+
+func (s *Server) syncTabDOMMirror(ctx context.Context, tab *session.Tab, prune bool, live *bool) (map[string]any, string, error) {
+	var rootNode dommirror.CDPNode
+	if s.browser != nil {
+		raw, err := s.browser.Send(ctx, tab.SessionID, "DOM.getDocument", map[string]any{
+			"depth":  -1,
+			"pierce": true,
+		})
+		if err != nil {
+			return nil, "", fmt.Errorf("DOM.getDocument: %w", err)
+		}
+		var doc struct {
+			Root dommirror.CDPNode `json:"root"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return nil, "", err
+		}
+		rootNode = doc.Root
+	} else {
+		rootNode = dommirror.CDPNode{
+			NodeType: 9,
+			Children: []dommirror.CDPNode{{NodeType: 1, LocalName: "html", BackendNodeID: 1}},
+		}
+	}
+
+	rt := s.runtimeFor(tab.ID)
+	rt.mu.Lock()
+	rev := rt.domMirrorRev + 1
+	if live != nil {
+		rt.domMirrorLive = *live
+	}
+	liveState := rt.domMirrorLive
+	rt.domMirrorPrune = prune
+	rt.mu.Unlock()
+
+	res := dommirror.SerializeXML(rootNode, dommirror.SerializeOptions{
+		TabID:    tab.ID,
+		URL:      tab.URL,
+		Revision: rev,
+		Prune:    prune,
+	})
+	path, err := dommirror.WriteReadOnlyFile(s.domMirrorDir, tab.ID, res.XML)
+	if err != nil {
+		return nil, "", err
+	}
+
+	rt.mu.Lock()
+	if rt.refs == nil {
+		rt.refs = make(map[string]int64)
+	}
+	for k := range rt.refs {
+		if strings.HasPrefix(k, "d") {
+			delete(rt.refs, k)
+		}
+	}
+	for k, v := range res.Refs {
+		rt.refs[k] = v
+	}
+	rt.domMirrorPath = path
+	rt.domMirrorRev = rev
+	rt.mu.Unlock()
+
+	uri := "argentum://tabs/" + tab.ID + "/dom.xml"
+	s.notifyResourceUpdated(uri)
+
+	return map[string]any{
+		"tab_id":   tab.ID,
+		"path":     path,
+		"uri":      uri,
+		"revision": rev,
+		"lines":    res.Lines,
+		"bytes":    res.Bytes,
+		"refs":     len(res.Refs),
+		"live":     liveState,
+		"prune":    prune,
+		"readonly": true,
+	}, string(res.XML), nil
+}
+
+func (s *Server) scheduleDOMMirrorSync(tab *session.Tab) {
+	if tab == nil {
+		return
+	}
+	rt := s.runtimeFor(tab.ID)
+	rt.mu.Lock()
+	if !rt.domMirrorLive {
+		rt.mu.Unlock()
+		return
+	}
+	prune := rt.domMirrorPrune
+	if rt.domMirrorTimer != nil {
+		rt.domMirrorTimer.Stop()
+	}
+	rt.domMirrorTimer = time.AfterFunc(200*time.Millisecond, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _, _ = s.syncTabDOMMirror(ctx, tab, prune, nil)
+	})
+	rt.mu.Unlock()
+}
+
+func (s *Server) notifyResourceUpdated(uri string) {
+	s.mu.RLock()
+	targets := make([]*mcpSession, 0, len(s.mcpSessions))
+	for _, ms := range s.mcpSessions {
+		if ms.ResourceSubs[uri] {
+			targets = append(targets, ms)
+		}
+	}
+	s.mu.RUnlock()
+	for _, ms := range targets {
+		s.pushNotif(ms, RPCNotification{
+			JSONRPC: "2.0",
+			Method:  "notifications/resources/updated",
+			Params:  map[string]any{"uri": uri},
+		})
+	}
+}
+
+func (s *Server) clearTabDOMMirror(tabID string) string {
+	s.mu.RLock()
+	rt, ok := s.tabRuntime[tabID]
+	s.mu.RUnlock()
+	if !ok || rt == nil {
+		return ""
+	}
+	rt.mu.Lock()
+	if rt.domMirrorTimer != nil {
+		rt.domMirrorTimer.Stop()
+		rt.domMirrorTimer = nil
+	}
+	path := rt.domMirrorPath
+	rt.domMirrorPath = ""
+	rt.domMirrorLive = false
+	for k := range rt.refs {
+		if strings.HasPrefix(k, "d") {
+			delete(rt.refs, k)
+		}
+	}
+	rt.mu.Unlock()
+	if path != "" {
+		_ = dommirror.RemoveReadOnlyFile(path)
+	}
+	return path
+}
+
+func (s *Server) clearAllDOMMirrors() {
+	s.mu.RLock()
+	ids := make([]string, 0, len(s.tabRuntime))
+	for id := range s.tabRuntime {
+		ids = append(ids, id)
+	}
+	s.mu.RUnlock()
+	for _, id := range ids {
+		s.clearTabDOMMirror(id)
+	}
+	if s.domMirrorDir != "" {
+		if s.ownsDOMMirrorDir {
+			_ = os.RemoveAll(s.domMirrorDir)
+		} else {
+			_ = os.Remove(s.domMirrorDir)
+		}
+	}
 }
 
 // --- Adapter implementations for input.Dispatcher & media.Backend ---

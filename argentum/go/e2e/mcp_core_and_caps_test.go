@@ -1,9 +1,14 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
+	"encoding/xml"
+	"io"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -82,5 +87,95 @@ func TestMCP_CoreSnapshotNetworkStorageDevtoolsPDF(t *testing.T) {
 	mustCallToolJSON(t, ctx, c, "network_requests", map[string]any{"tab_id": tab.ID}, &netOut)
 	if len(netOut.Requests) == 0 {
 		t.Fatal("expected captured network requests after reload")
+	}
+
+	// 4) Read-only DOM XML virtual file (dom_mirror + argentum://tabs/<id>/dom.xml + d* ref click + cleanup).
+	var mirrorOut struct {
+		Path     string `json:"path"`
+		URI      string `json:"uri"`
+		Refs     int    `json:"refs"`
+		ReadOnly bool   `json:"readonly"`
+	}
+	mustCallToolJSON(t, ctx, c, "dom_mirror", map[string]any{"tab_id": tab.ID, "live": true}, &mirrorOut)
+	if !mirrorOut.ReadOnly || mirrorOut.Refs == 0 {
+		t.Fatalf("unexpected dom_mirror result: %+v", mirrorOut)
+	}
+	wantPrefix := filepath.Join(inst.UserDataDir, "mcp-dom")
+	if !strings.HasPrefix(mirrorOut.Path, wantPrefix) {
+		t.Fatalf("mirror path %q not under %q", mirrorOut.Path, wantPrefix)
+	}
+	st, err := os.Stat(mirrorOut.Path)
+	if err != nil {
+		t.Fatalf("Stat(%s): %v", mirrorOut.Path, err)
+	}
+	if st.Mode().Perm()&0o222 != 0 {
+		t.Fatalf("expected read-only permissions on %s, got %o", mirrorOut.Path, st.Mode().Perm())
+	}
+
+	xmlBytes, err := os.ReadFile(mirrorOut.Path)
+	if err != nil {
+		t.Fatalf("ReadFile(%s): %v", mirrorOut.Path, err)
+	}
+	dec := xml.NewDecoder(bytes.NewReader(xmlBytes))
+	for {
+		_, derr := dec.Token()
+		if derr == io.EOF {
+			break
+		}
+		if derr != nil {
+			t.Fatalf("DOM mirror is not valid XML 1.0: %v", derr)
+		}
+	}
+	xmlText := string(xmlBytes)
+	if strings.Contains(xmlText, "<script") || strings.Contains(xmlText, "<style") {
+		t.Fatalf("expected <script> and <style> to be pruned from DOM mirror")
+	}
+	re := regexp.MustCompile(`<button[^>]*data-ag-ref="(d[0-9]+)"[^>]*id="btn-download"`)
+	m := re.FindStringSubmatch(xmlText)
+	if len(m) < 2 {
+		reAlt := regexp.MustCompile(`<button[^>]*id="btn-download"[^>]*data-ag-ref="(d[0-9]+)"`)
+		m = reAlt.FindStringSubmatch(xmlText)
+	}
+	if len(m) < 2 {
+		t.Fatalf("could not find #btn-download with data-ag-ref in XML mirror")
+	}
+	btnRef := m[1]
+	mustCallToolJSON(t, ctx, c, "element_box", map[string]any{"tab_id": tab.ID, "ref": btnRef}, nil)
+
+	resContents, err := c.ReadResource(ctx, mirrorOut.URI)
+	if err != nil || len(resContents) == 0 || !strings.Contains(resContents[0].Text, btnRef) {
+		t.Fatalf("ReadResource(%s) failed or missing %s: %v", mirrorOut.URI, btnRef, err)
+	}
+
+	// Verify live mode updates the mirror on DOM mutation.
+	mustCallToolJSON(t, ctx, c, "eval_js", map[string]any{
+		"tab_id":     tab.ID,
+		"expression": `(() => { const d = document.createElement('div'); d.id = 'live-mirror-marker'; d.textContent = 'LIVE_SYNC_OK'; document.body.appendChild(d); return true; })()`,
+	}, nil)
+	deadline := time.Now().Add(4 * time.Second)
+	liveUpdated := false
+	for time.Now().Before(deadline) {
+		if b, rerr := os.ReadFile(mirrorOut.Path); rerr == nil && strings.Contains(string(b), "LIVE_SYNC_OK") {
+			liveUpdated = true
+			break
+		}
+		time.Sleep(60 * time.Millisecond)
+	}
+	if !liveUpdated {
+		t.Fatalf("expected live dom_mirror to reflect DOM mutation within 4s")
+	}
+
+	// Explicit clear removes the file; re-sync + client Close() also cleans up.
+	mustCallToolJSON(t, ctx, c, "dom_mirror", map[string]any{"tab_id": tab.ID, "action": "clear"}, nil)
+	if _, err := os.Stat(mirrorOut.Path); !os.IsNotExist(err) {
+		t.Fatalf("expected mirror file removed on explicit clear, stat err=%v", err)
+	}
+	mustCallToolJSON(t, ctx, c, "dom_mirror", map[string]any{"tab_id": tab.ID}, nil)
+	if _, err := os.Stat(mirrorOut.Path); err != nil {
+		t.Fatalf("expected mirror file recreated: %v", err)
+	}
+	_ = c.Close()
+	if _, err := os.Stat(mirrorOut.Path); !os.IsNotExist(err) {
+		t.Fatalf("expected mirror file removed on client disconnect, stat err=%v", err)
 	}
 }

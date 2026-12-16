@@ -233,7 +233,7 @@ func (s *Server) resolveElementBox(ctx context.Context, tab *session.Tab, ref, s
 		backendNodeID = rt.refs[ref]
 		rt.mu.Unlock()
 		if backendNodeID == 0 {
-			return boxBounds{}, 0, fmt.Errorf("unknown element ref %q (call page_snapshot first)", ref)
+			return boxBounds{}, 0, fmt.Errorf("unknown element ref %q (call page_snapshot or dom_mirror first)", ref)
 		}
 	}
 
@@ -431,6 +431,7 @@ func (s *Server) registerSessionAndTabTools() {
 			s.events.ClearTab(tid)
 			s.media.StopVideoForTab(tid)
 			s.media.StopAudioForTab(tid)
+			s.clearTabDOMMirror(tid)
 		}
 		return jsonResult(map[string]any{"closed_tab_ids": closed}), nil
 	})
@@ -514,6 +515,7 @@ func (s *Server) registerSessionAndTabTools() {
 		s.media.StopVideoForTab(tid)
 		s.media.StopAudioForTab(tid)
 		s.events.ClearTab(tid)
+		s.clearTabDOMMirror(tid)
 		if err := s.sessions.CloseTab(ctx, tid, ms.AgentID, ms.IsAdmin); err != nil {
 			return ToolCallResult{}, err
 		}
@@ -832,6 +834,61 @@ func (s *Server) registerNavigationAndInspectionTools() {
 			"refs":     len(refs),
 			"snapshot": strings.Join(lines, "\n"),
 		}), nil
+	})
+
+	s.addTool("dom_mirror", "Generate or clear a read-only indented XML mirror file of a tab's DOM (with d1..dN data-ag-ref attributes usable by input tools).", map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"tab_id": map[string]any{"type": "string"},
+			"action": map[string]any{"type": "string", "description": "sync (default) or clear"},
+			"live":   map[string]any{"type": "boolean", "description": "Auto-sync on DOM/navigation events when true"},
+			"prune":  map[string]any{"type": "boolean", "description": "Prune script/style/comments and long data: URIs (default true)"},
+			"all":    map[string]any{"type": "boolean", "description": "When action=clear, clear all mirrors owned by the current agent"},
+		},
+	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
+		action := strings.ToLower(strings.TrimSpace(argStr(args, "action")))
+		if action == "" {
+			action = "sync"
+		}
+		switch action {
+		case "clear", "close", "stop":
+			if clearAll, _ := argBool(args, "all"); clearAll {
+				tabs := s.sessions.ListTabs(ms.AgentID, "", ms.IsAdmin)
+				cleared := make([]string, 0, len(tabs))
+				for _, tb := range tabs {
+					if s.clearTabDOMMirror(tb.ID) != "" {
+						cleared = append(cleared, tb.ID)
+					}
+				}
+				return jsonResult(map[string]any{"cleared_tab_ids": cleared}), nil
+			}
+			tab, err := s.resolveTab(ctx, ms, args)
+			if err != nil {
+				return ToolCallResult{}, err
+			}
+			removedPath := s.clearTabDOMMirror(tab.ID)
+			return jsonResult(map[string]any{"tab_id": tab.ID, "cleared": true, "removed_path": removedPath}), nil
+		case "sync":
+			tab, err := s.resolveTab(ctx, ms, args)
+			if err != nil {
+				return ToolCallResult{}, err
+			}
+			prune := true
+			if p, ok := argBool(args, "prune"); ok {
+				prune = p
+			}
+			var livePtr *bool
+			if lv, ok := argBool(args, "live"); ok {
+				livePtr = &lv
+			}
+			meta, _, err := s.syncTabDOMMirror(ctx, tab, prune, livePtr)
+			if err != nil {
+				return ToolCallResult{}, err
+			}
+			return jsonResult(meta), nil
+		default:
+			return ToolCallResult{}, fmt.Errorf("unsupported dom_mirror action %q (expected sync or clear)", action)
+		}
 	})
 
 	s.addTool("dom_query", "Query DOM elements matching a CSS selector.", map[string]any{
