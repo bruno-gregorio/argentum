@@ -55,14 +55,17 @@ jobs:
             scripts/build_macos.py \
             scripts/build_windows.py \
             scripts/check_squash_stack.py \
+            scripts/git_hook_checks.py \
+            scripts/install_git_hooks.py \
             scripts/package_appimage.py \
             scripts/package_macos.py \
             scripts/package_windows.py \
+            scripts/patch_checks.py \
             scripts/rebase_upstream.py \
             scripts/rebuild_main_squash.py \
             scripts/squash_common.py \
             scripts/test_squash_scripts.py
-          bash -n scripts/container.sh
+          bash -n scripts/container.sh .githooks/pre-commit .githooks/pre-merge-commit .githooks/pre-push
           uv run python -c "import xml.etree.ElementTree as ET; ET.parse('assets/branding/argentum-logo.svg')"
           uv run pytest -p no:cacheprovider scripts/test_squash_scripts.py
 

@@ -83,6 +83,7 @@ jobs:
 
       - name: Verify upstream and Argentum patch application
         run: |
+          uv run ./scripts/check_squash_stack.py --patches-only --chromium-src chromium_src --require-chromium-cache
           uv run ./utils/patches.py apply chromium_src patches argentum/patches argentum/patches/linux
           uv run python -c "
           from pathlib import Path
