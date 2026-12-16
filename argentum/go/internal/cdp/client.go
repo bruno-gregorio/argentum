@@ -317,7 +317,9 @@ func (b *Browser) Close() error {
 	b.closed = true
 	b.closeMu.Unlock()
 
-	_, _ = b.Send(context.Background(), "", "Browser.close", nil)
+	closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_, _ = b.Send(closeCtx, "", "Browser.close", nil)
+	cancel()
 	if b.conn != nil {
 		_ = b.conn.Close()
 	}

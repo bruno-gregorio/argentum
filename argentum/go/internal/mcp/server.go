@@ -26,6 +26,9 @@ import (
 	"github.com/bruno-gregorio/argentum/argentum/go/internal/session"
 )
 
+// startupBrowserCallTimeout bounds browser calls made before the MCP port is served.
+const startupBrowserCallTimeout = 2 * time.Second
+
 // ServerConfig configures the bundled Go MCP server.
 type ServerConfig struct {
 	Browser           *cdp.Browser
@@ -195,7 +198,9 @@ func NewServer(cfg ServerConfig) *Server {
 	if s.browser != nil {
 		s.unsubCDP = s.browser.AddEventHandler(s.handleCDPEvent)
 		if cfg.DownloadDir != "" {
-			_ = s.sessions.SetDownloadBehavior(context.Background(), "allowAndName", cfg.DownloadDir)
+			ctx, cancel := context.WithTimeout(context.Background(), startupBrowserCallTimeout)
+			_ = s.sessions.SetDownloadBehavior(ctx, "allowAndName", cfg.DownloadDir)
+			cancel()
 		}
 	}
 	if s.ctrl != nil {

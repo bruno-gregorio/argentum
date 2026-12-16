@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bruno-gregorio/argentum/argentum/go/internal/cdp"
 )
 
 func TestBindMCPPortBusyFallbackAndLimit(t *testing.T) {
@@ -124,6 +126,36 @@ func TestServerHTTPAndStdioProxyAllToolsExposed(t *testing.T) {
 	}
 	_ = pwIn.Close()
 	_ = prOut.Close()
+}
+
+func TestServerStartsWhenBrowserIsUnresponsive(t *testing.T) {
+	// A browser stuck during startup keeps its CDP pipe open but never answers.
+	fromBrowserR, fromBrowserW := io.Pipe()
+	toBrowserR, toBrowserW := io.Pipe()
+	defer func() { _ = fromBrowserW.Close() }()
+	go func() { _, _ = io.Copy(io.Discard, toBrowserR) }()
+	browser := cdp.NewBrowserFromPipe(fromBrowserR, toBrowserW, nil, "")
+	defer func() { _ = browser.Close() }()
+
+	ready := make(chan *Server, 1)
+	go func() { ready <- NewServer(ServerConfig{Browser: browser, DownloadDir: t.TempDir()}) }()
+
+	select {
+	case srv := <-ready:
+		defer srv.Close()
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+		resp, err := http.Get(ts.URL + "/healthz")
+		if err != nil {
+			t.Fatalf("GET /healthz: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("unexpected /healthz status %d", resp.StatusCode)
+		}
+	case <-time.After(startupBrowserCallTimeout + 3*time.Second):
+		t.Fatal("NewServer blocked on an unresponsive browser")
+	}
 }
 
 func TestScreenshotResolutionValidation(t *testing.T) {
