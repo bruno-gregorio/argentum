@@ -1,17 +1,26 @@
 --- a/components/argentum/mask_config.cc
 +++ b/components/argentum/mask_config.cc
-@@ -5,6 +5,7 @@
+@@ -4,6 +4,8 @@
+ 
  #include "components/argentum/mask_config.h"
  
- #include <cstdlib>
++#include <cstdlib>
 +#include <ctime>
+ #include <memory>
  #include <string>
  #include <string_view>
+@@ -15,6 +17,7 @@
+ #include "base/no_destructor.h"
+ #include "base/strings/string_util.h"
+ #include "base/values.h"
++#include "build/build_config.h"
  
-@@ -227,27 +228,40 @@
+ namespace argentum {
+ 
+@@ -229,23 +232,35 @@ void InitializeMaskConfigEnvironment() {
  
    std::string trimmed;
-   base::TrimWhitespaceASCII(raw_env, base::TRIM_ALL, &trimmed);
+   base::TrimWhitespaceASCII(*raw_env, base::TRIM_ALL, &trimmed);
 -  if (trimmed.empty() || trimmed.front() == '{') {
 +  if (trimmed.empty()) {
      return;
@@ -39,24 +48,18 @@
 +      return;
 +    }
 +
-+#if BUILDFLAG(IS_WIN)
-+    _putenv_s(kMaskConfigEnvVar, trimmed_content.c_str());
-+#else
-+    setenv(kMaskConfigEnvVar, trimmed_content.c_str(), 1);
-+#endif
++    env->SetVar(kMaskConfigEnvVar, trimmed_content);
    }
  
+-  env->SetVar(kMaskConfigEnvVar, trimmed_content);
 +  const MaskConfig& cfg = GetMaskConfig();
 +  if (!cfg.timezone.empty()) {
- #if BUILDFLAG(IS_WIN)
--  _putenv_s(kMaskConfigEnvVar, trimmed_content.c_str());
-+    _putenv_s("TZ", cfg.timezone.c_str());
++    env->SetVar("TZ", cfg.timezone);
++#if BUILDFLAG(IS_WIN)
 +    _tzset();
- #else
--  setenv(kMaskConfigEnvVar, trimmed_content.c_str(), 1);
-+    setenv("TZ", cfg.timezone.c_str(), 1);
++#else
 +    tzset();
- #endif
++#endif
 +  }
  }
  
