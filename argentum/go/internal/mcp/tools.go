@@ -18,7 +18,7 @@ import (
 	"github.com/bruno-gregorio/argentum/argentum/go/internal/session"
 )
 
-func (s *Server) addTool(capGroup, name, desc string, schema map[string]any, fn func(context.Context, *mcpSession, map[string]any) (ToolCallResult, error)) {
+func (s *Server) addTool(name, desc string, schema map[string]any, fn func(context.Context, *mcpSession, map[string]any) (ToolCallResult, error)) {
 	if s.toolMap == nil {
 		s.toolMap = make(map[string]toolEntry)
 	}
@@ -31,7 +31,6 @@ func (s *Server) addTool(capGroup, name, desc string, schema map[string]any, fn 
 			Description: desc,
 			InputSchema: schema,
 		},
-		Cap:     capGroup,
 		Handler: fn,
 	}
 	s.tools = append(s.tools, te)
@@ -355,7 +354,7 @@ func (s *Server) registerTools() {
 }
 
 func (s *Server) registerSessionAndTabTools() {
-	s.addTool("", "session_create", "Create or attach an AgentContext + Chromium Tab Group for an agent/task.", map[string]any{
+	s.addTool("session_create", "Create or attach an AgentContext + Chromium Tab Group for an agent/task.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"agent_id":        map[string]any{"type": "string"},
@@ -398,7 +397,7 @@ func (s *Server) registerSessionAndTabTools() {
 		return jsonResult(map[string]any{"agent": ac, "session": ts}), nil
 	})
 
-	s.addTool("", "session_list", "List active sessions, tab groups, tab counts, and pending events.", map[string]any{
+	s.addTool("session_list", "List active sessions, tab groups, tab counts, and pending events.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"agent_id": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -409,7 +408,7 @@ func (s *Server) registerSessionAndTabTools() {
 		return jsonResult(map[string]any{"sessions": s.sessions.ListSessions(aid, ms.IsAdmin)}), nil
 	})
 
-	s.addTool("", "session_close", "Atomically close a task's tab group or an entire agent BrowserContext.", map[string]any{
+	s.addTool("session_close", "Atomically close a task's tab group or an entire agent BrowserContext.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"agent_id":    map[string]any{"type": "string"},
@@ -436,7 +435,7 @@ func (s *Server) registerSessionAndTabTools() {
 		return jsonResult(map[string]any{"closed_tab_ids": closed}), nil
 	})
 
-	s.addTool("", "session_export_state", "Export cookies and localStorage for an agent session.", map[string]any{
+	s.addTool("session_export_state", "Export cookies and localStorage for an agent session.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"agent_id": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -454,7 +453,7 @@ func (s *Server) registerSessionAndTabTools() {
 		return jsonResult(st), nil
 	})
 
-	s.addTool("", "session_import_state", "Import cookies and localStorage into an agent session.", map[string]any{
+	s.addTool("session_import_state", "Import cookies and localStorage into an agent session.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"agent_id": map[string]any{"type": "string"}, "state_json": map[string]any{"type": "string"}},
 		"required":   []string{"state_json"},
@@ -476,7 +475,7 @@ func (s *Server) registerSessionAndTabTools() {
 		return jsonResult(map[string]any{"imported": true, "agent_id": aid}), nil
 	})
 
-	s.addTool("", "tabs_list", "List tabs visible to the calling agent.", map[string]any{
+	s.addTool("tabs_list", "List tabs visible to the calling agent.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"session_key": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -484,7 +483,7 @@ func (s *Server) registerSessionAndTabTools() {
 		return jsonResult(map[string]any{"tabs": tabs}), nil
 	})
 
-	s.addTool("", "tab_create", "Create a new tab inside the agent's window/BrowserContext and session Tab Group.", map[string]any{
+	s.addTool("tab_create", "Create a new tab inside the agent's window/BrowserContext and session Tab Group.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"url": map[string]any{"type": "string"}, "session_key": map[string]any{"type": "string"}, "isolated": map[string]any{"type": "boolean"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -503,7 +502,7 @@ func (s *Server) registerSessionAndTabTools() {
 		return jsonResult(tab), nil
 	})
 
-	s.addTool("", "tab_close", "Close a tab and release its held keys and media streams.", map[string]any{
+	s.addTool("tab_close", "Close a tab and release its held keys and media streams.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}},
 		"required":   []string{"tab_id"},
@@ -521,7 +520,7 @@ func (s *Server) registerSessionAndTabTools() {
 		return jsonResult(map[string]any{"closed": tid}), nil
 	})
 
-	s.addTool("", "tab_activate", "Activate a tab inside the browser.", map[string]any{
+	s.addTool("tab_activate", "Activate a tab inside the browser.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}},
 		"required":   []string{"tab_id"},
@@ -538,7 +537,7 @@ func (s *Server) registerSessionAndTabTools() {
 		return jsonResult(map[string]any{"activated": tab.ID}), nil
 	})
 
-	s.addTool("", "tab_transfer", "Transfer ownership of a tab to another agent/session_key.", map[string]any{
+	s.addTool("tab_transfer", "Transfer ownership of a tab to another agent/session_key.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "to_agent_id": map[string]any{"type": "string"}, "to_session_key": map[string]any{"type": "string"}},
 		"required":   []string{"tab_id", "to_agent_id"},
@@ -550,7 +549,7 @@ func (s *Server) registerSessionAndTabTools() {
 		return jsonResult(tb), nil
 	})
 
-	s.addTool("", "tab_lock", "Acquire a TTL-bounded exclusive lock on a tab.", map[string]any{
+	s.addTool("tab_lock", "Acquire a TTL-bounded exclusive lock on a tab.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "ttl_ms": map[string]any{"type": "integer"}},
 		"required":   []string{"tab_id"},
@@ -566,7 +565,7 @@ func (s *Server) registerSessionAndTabTools() {
 		return jsonResult(map[string]any{"tab_id": argStr(args, "tab_id"), "locked_by": ms.AgentID, "expires_at": exp}), nil
 	})
 
-	s.addTool("", "tab_unlock", "Release an exclusive lock on a tab.", map[string]any{
+	s.addTool("tab_unlock", "Release an exclusive lock on a tab.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}},
 		"required":   []string{"tab_id"},
@@ -579,7 +578,7 @@ func (s *Server) registerSessionAndTabTools() {
 }
 
 func (s *Server) registerNavigationAndInspectionTools() {
-	s.addTool("", "navigate", "Navigate a tab to a URL and optionally wait for load completion.", map[string]any{
+	s.addTool("navigate", "Navigate a tab to a URL and optionally wait for load completion.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "url": map[string]any{"type": "string"}, "wait_until": map[string]any{"type": "string"}},
 		"required":   []string{"url"},
@@ -629,7 +628,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "url": u}), nil
 	})
 
-	s.addTool("", "go_back", "Navigate backward in tab history.", map[string]any{
+	s.addTool("go_back", "Navigate backward in tab history.", map[string]any{
 		"type": "object", "properties": map[string]any{"tab_id": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tab, err := s.resolveTab(ctx, ms, args)
@@ -657,7 +656,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "ok": true}), nil
 	})
 
-	s.addTool("", "go_forward", "Navigate forward in tab history.", map[string]any{
+	s.addTool("go_forward", "Navigate forward in tab history.", map[string]any{
 		"type": "object", "properties": map[string]any{"tab_id": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tab, err := s.resolveTab(ctx, ms, args)
@@ -685,7 +684,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "ok": true}), nil
 	})
 
-	s.addTool("", "reload", "Reload the current page.", map[string]any{
+	s.addTool("reload", "Reload the current page.", map[string]any{
 		"type": "object", "properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "ignore_cache": map[string]any{"type": "boolean"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tab, err := s.resolveTab(ctx, ms, args)
@@ -702,7 +701,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "reloaded": true}), nil
 	})
 
-	s.addTool("", "wait_for", "Wait for text, CSS selector, or fixed duration_ms.", map[string]any{
+	s.addTool("wait_for", "Wait for text, CSS selector, or fixed duration_ms.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id":      map[string]any{"type": "string"},
@@ -759,7 +758,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		}
 	})
 
-	s.addTool("", "page_snapshot", "Capture a token-efficient accessibility tree snapshot with stable ref IDs.", map[string]any{
+	s.addTool("page_snapshot", "Capture a token-efficient accessibility tree snapshot with stable ref IDs.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "include_boxes": map[string]any{"type": "boolean"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -835,7 +834,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		}), nil
 	})
 
-	s.addTool("", "dom_query", "Query DOM elements matching a CSS selector.", map[string]any{
+	s.addTool("dom_query", "Query DOM elements matching a CSS selector.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "selector": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer"}},
 		"required":   []string{"selector"},
@@ -868,7 +867,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		return jsonResult(map[string]any{"elements": []any{}}), nil
 	})
 
-	s.addTool("", "element_box", "Return element bounding box in both CSS pixels and viewport percentages.", map[string]any{
+	s.addTool("element_box", "Return element bounding box in both CSS pixels and viewport percentages.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "ref": map[string]any{"type": "string"}, "selector": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -883,7 +882,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		return jsonResult(box), nil
 	})
 
-	s.addTool("", "eval_js", "Evaluate JavaScript in an isolated world by default (stealth-safe, no Runtime.enable).", map[string]any{
+	s.addTool("eval_js", "Evaluate JavaScript in an isolated world by default (stealth-safe, no Runtime.enable).", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "expression": map[string]any{"type": "string"}, "world": map[string]any{"type": "string"}},
 		"required":   []string{"expression"},
@@ -928,7 +927,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		return jsonResult(map[string]any{"value": decoded}), nil
 	})
 
-	s.addTool("", "screenshot", "Capture a screenshot in webp (default), png, or jpeg with optional resolution preset (360p/480p/720p/1080p/native), clip (px/percent), element_ref, or max_width/max_height.", map[string]any{
+	s.addTool("screenshot", "Capture a screenshot in webp (default), png, or jpeg with optional resolution preset (360p/480p/720p/1080p/native), clip (px/percent), element_ref, or max_width/max_height.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id":             map[string]any{"type": "string"},
@@ -1088,7 +1087,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 }
 
 func (s *Server) registerInputTools() {
-	s.addTool("", "key_down", "Press and hold a key (optionally with autoRepeat cadence).", map[string]any{
+	s.addTool("key_down", "Press and hold a key (optionally with autoRepeat cadence).", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "key": map[string]any{"type": "string"}, "modifiers": map[string]any{"type": "array"}, "repeat_ms": map[string]any{"type": "integer"}},
 		"required":   []string{"key"},
@@ -1107,7 +1106,7 @@ func (s *Server) registerInputTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "held_keys": s.input.HeldKeys(tab.ID)}), nil
 	})
 
-	s.addTool("", "key_up", "Release a held key.", map[string]any{
+	s.addTool("key_up", "Release a held key.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "key": map[string]any{"type": "string"}},
 		"required":   []string{"key"},
@@ -1125,7 +1124,7 @@ func (s *Server) registerInputTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "held_keys": s.input.HeldKeys(tab.ID)}), nil
 	})
 
-	s.addTool("", "key_press", "Press, optionally hold for hold_ms (emitting autoRepeat), and release a key.", map[string]any{
+	s.addTool("key_press", "Press, optionally hold for hold_ms (emitting autoRepeat), and release a key.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "key": map[string]any{"type": "string"}, "modifiers": map[string]any{"type": "array"}, "hold_ms": map[string]any{"type": "integer"}, "repeat_ms": map[string]any{"type": "integer"}},
 		"required":   []string{"key"},
@@ -1145,7 +1144,7 @@ func (s *Server) registerInputTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "pressed": argStr(args, "key"), "hold_ms": holdMs}), nil
 	})
 
-	s.addTool("", "keys_release_all", "Release every held key and mouse button on a tab.", map[string]any{
+	s.addTool("keys_release_all", "Release every held key and mouse button on a tab.", map[string]any{
 		"type": "object", "properties": map[string]any{"tab_id": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tab, err := s.resolveTab(ctx, ms, args)
@@ -1164,7 +1163,7 @@ func (s *Server) registerInputTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "released": released}), nil
 	})
 
-	s.addTool("", "mouse_move", "Move the pointer to (x, y) or ref/selector in px or percent.", map[string]any{
+	s.addTool("mouse_move", "Move the pointer to (x, y) or ref/selector in px or percent.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id": map[string]any{"type": "string"}, "x": map[string]any{"type": "number"}, "y": map[string]any{"type": "number"},
@@ -1191,7 +1190,7 @@ func (s *Server) registerInputTools() {
 		return jsonResult(map[string]any{"x": x, "y": y}), nil
 	})
 
-	s.addTool("", "mouse_down", "Press and hold a mouse button.", map[string]any{
+	s.addTool("mouse_down", "Press and hold a mouse button.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "button": map[string]any{"type": "string"}, "x": map[string]any{"type": "number"}, "y": map[string]any{"type": "number"}, "coord_unit": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -1218,7 +1217,7 @@ func (s *Server) registerInputTools() {
 		return jsonResult(map[string]any{"ok": true}), nil
 	})
 
-	s.addTool("", "mouse_up", "Release a mouse button.", map[string]any{
+	s.addTool("mouse_up", "Release a mouse button.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "button": map[string]any{"type": "string"}, "x": map[string]any{"type": "number"}, "y": map[string]any{"type": "number"}, "coord_unit": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -1245,7 +1244,7 @@ func (s *Server) registerInputTools() {
 		return jsonResult(map[string]any{"ok": true}), nil
 	})
 
-	s.addTool("", "mouse_click", "Click at coordinates (px/percent), element ref, or CSS selector.", map[string]any{
+	s.addTool("mouse_click", "Click at coordinates (px/percent), element ref, or CSS selector.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id": map[string]any{"type": "string"}, "x": map[string]any{"type": "number"}, "y": map[string]any{"type": "number"},
@@ -1272,7 +1271,7 @@ func (s *Server) registerInputTools() {
 		return jsonResult(map[string]any{"clicked": map[string]any{"x": x, "y": y}}), nil
 	})
 
-	s.addTool("", "mouse_wheel", "Scroll with mouse wheel deltas at (x, y).", map[string]any{
+	s.addTool("mouse_wheel", "Scroll with mouse wheel deltas at (x, y).", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id": map[string]any{"type": "string"}, "x": map[string]any{"type": "number"}, "y": map[string]any{"type": "number"},
@@ -1302,7 +1301,7 @@ func (s *Server) registerInputTools() {
 		return jsonResult(map[string]any{"ok": true}), nil
 	})
 
-	s.addTool("", "drag_and_drop", "Perform speed-controlled interpolated pointer drag, HTML5 DataTransfer drag-and-drop, or local file drop.", map[string]any{
+	s.addTool("drag_and_drop", "Perform speed-controlled interpolated pointer drag, HTML5 DataTransfer drag-and-drop, or local file drop.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id":           map[string]any{"type": "string"},
@@ -1418,7 +1417,7 @@ func (s *Server) registerInputTools() {
 	})
 
 	// input-advanced group
-	s.addTool("input-advanced", "input_sequence", "Execute a millisecond-timed sequence of keyboard, mouse, wheel, and drag_and_drop steps in a single call.", map[string]any{
+	s.addTool("input_sequence", "Execute a millisecond-timed sequence of keyboard, mouse, wheel, and drag_and_drop steps in a single call.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "steps": map[string]any{"type": "array"}},
 		"required":   []string{"steps"},
@@ -1454,7 +1453,7 @@ func (s *Server) registerInputTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "executed_steps": len(steps), "held_keys": s.input.HeldKeys(tab.ID)}), nil
 	})
 
-	s.addTool("input-advanced", "mouse_move_relative", "Dispatch relative mouse movement deltas (dx, dy) for Pointer Lock / 3D games.", map[string]any{
+	s.addTool("mouse_move_relative", "Dispatch relative mouse movement deltas (dx, dy) for Pointer Lock / 3D games.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "dx": map[string]any{"type": "number"}, "dy": map[string]any{"type": "number"}, "steps": map[string]any{"type": "integer"}, "duration_ms": map[string]any{"type": "integer"}},
 		"required":   []string{"dx", "dy"},
@@ -1476,7 +1475,7 @@ func (s *Server) registerInputTools() {
 		return jsonResult(map[string]any{"dx": dx, "dy": dy}), nil
 	})
 
-	s.addTool("input-advanced", "touch_tap", "Dispatch a single-finger touch tap.", map[string]any{
+	s.addTool("touch_tap", "Dispatch a single-finger touch tap.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "x": map[string]any{"type": "number"}, "y": map[string]any{"type": "number"}, "coord_unit": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -1497,7 +1496,7 @@ func (s *Server) registerInputTools() {
 		return jsonResult(map[string]any{"x": x, "y": y}), nil
 	})
 
-	s.addTool("input-advanced", "touch_swipe", "Dispatch a smooth single-finger touch swipe.", map[string]any{
+	s.addTool("touch_swipe", "Dispatch a smooth single-finger touch swipe.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "start_x": map[string]any{"type": "number"}, "start_y": map[string]any{"type": "number"}, "end_x": map[string]any{"type": "number"}, "end_y": map[string]any{"type": "number"}, "coord_unit": map[string]any{"type": "string"}, "steps": map[string]any{"type": "integer"}, "duration_ms": map[string]any{"type": "integer"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -1533,7 +1532,7 @@ func (s *Server) registerInputTools() {
 		return jsonResult(map[string]any{"ok": true}), nil
 	})
 
-	s.addTool("input-advanced", "touch_pinch", "Dispatch a two-finger touch pinch gesture.", map[string]any{
+	s.addTool("touch_pinch", "Dispatch a two-finger touch pinch gesture.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "cx": map[string]any{"type": "number"}, "cy": map[string]any{"type": "number"}, "start_dist": map[string]any{"type": "number"}, "end_dist": map[string]any{"type": "number"}, "steps": map[string]any{"type": "integer"}, "duration_ms": map[string]any{"type": "integer"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -1558,7 +1557,7 @@ func (s *Server) registerInputTools() {
 }
 
 func (s *Server) registerDialogAndTransferTools() {
-	s.addTool("", "dialog_configure", "Set automatic policy for JS dialogs (pause_and_notify, auto_accept, auto_dismiss).", map[string]any{
+	s.addTool("dialog_configure", "Set automatic policy for JS dialogs (pause_and_notify, auto_accept, auto_dismiss).", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"policy": map[string]any{"type": "string"}},
 		"required":   []string{"policy"},
@@ -1568,7 +1567,7 @@ func (s *Server) registerDialogAndTransferTools() {
 		return jsonResult(cfg), nil
 	})
 
-	s.addTool("", "dialog_handle", "Accept or dismiss a pending JavaScript dialog (alert/confirm/prompt/beforeunload).", map[string]any{
+	s.addTool("dialog_handle", "Accept or dismiss a pending JavaScript dialog (alert/confirm/prompt/beforeunload).", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"dialog_id": map[string]any{"type": "string"}, "tab_id": map[string]any{"type": "string"}, "accept": map[string]any{"type": "boolean"}, "prompt_text": map[string]any{"type": "string"}},
 		"required":   []string{"accept"},
@@ -1608,7 +1607,7 @@ func (s *Server) registerDialogAndTransferTools() {
 		return jsonResult(map[string]any{"handled": ev.ID, "accept": accept}), nil
 	})
 
-	s.addTool("", "file_chooser_respond", "Respond to an intercepted file chooser dialog with host file paths or cancel.", map[string]any{
+	s.addTool("file_chooser_respond", "Respond to an intercepted file chooser dialog with host file paths or cancel.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"chooser_id": map[string]any{"type": "string"}, "tab_id": map[string]any{"type": "string"}, "paths": map[string]any{"type": "array"}, "cancel": map[string]any{"type": "boolean"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -1650,7 +1649,7 @@ func (s *Server) registerDialogAndTransferTools() {
 		return jsonResult(map[string]any{"chooser_id": cid, "files": paths}), nil
 	})
 
-	s.addTool("", "element_upload_files", "Directly set files on a <input type=file> via ref or CSS selector.", map[string]any{
+	s.addTool("element_upload_files", "Directly set files on a <input type=file> via ref or CSS selector.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "ref": map[string]any{"type": "string"}, "selector": map[string]any{"type": "string"}, "paths": map[string]any{"type": "array"}},
 		"required":   []string{"paths"},
@@ -1708,7 +1707,7 @@ func (s *Server) registerDialogAndTransferTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "files": paths}), nil
 	})
 
-	s.addTool("", "download_configure", "Configure browser download behavior and target directory.", map[string]any{
+	s.addTool("download_configure", "Configure browser download behavior and target directory.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"mode": map[string]any{"type": "string"}, "dir": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -1731,7 +1730,7 @@ func (s *Server) registerDialogAndTransferTools() {
 		return jsonResult(map[string]any{"mode": mode, "dir": s.downloadDir}), nil
 	})
 
-	s.addTool("", "download_list", "List downloads tracked for the current agent.", map[string]any{
+	s.addTool("download_list", "List downloads tracked for the current agent.", map[string]any{
 		"type": "object", "properties": map[string]any{},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		agent := ms.AgentID
@@ -1741,7 +1740,7 @@ func (s *Server) registerDialogAndTransferTools() {
 		return jsonResult(map[string]any{"downloads": s.events.ListDownloads(agent)}), nil
 	})
 
-	s.addTool("", "download_action", "Cancel or rename/save a completed download to save_as_filename.", map[string]any{
+	s.addTool("download_action", "Cancel or rename/save a completed download to save_as_filename.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"download_id": map[string]any{"type": "string"}, "action": map[string]any{"type": "string"}, "save_as_filename": map[string]any{"type": "string"}},
 		"required":   []string{"download_id", "action"},
@@ -1802,7 +1801,7 @@ func (s *Server) registerDialogAndTransferTools() {
 		return jsonResult(rec), nil
 	})
 
-	s.addTool("", "permission_respond", "Grant or deny a browser permission (geolocation, notifications, midi, etc.).", map[string]any{
+	s.addTool("permission_respond", "Grant or deny a browser permission (geolocation, notifications, midi, etc.).", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"origin": map[string]any{"type": "string"}, "permission": map[string]any{"type": "string"}, "setting": map[string]any{"type": "string"}},
 		"required":   []string{"permission", "setting"},
@@ -1822,7 +1821,7 @@ func (s *Server) registerDialogAndTransferTools() {
 		return jsonResult(map[string]any{"ok": true}), nil
 	})
 
-	s.addTool("", "auth_respond", "Provide HTTP Basic/Digest auth credentials or cancel a pending Fetch.authRequired prompt.", map[string]any{
+	s.addTool("auth_respond", "Provide HTTP Basic/Digest auth credentials or cancel a pending Fetch.authRequired prompt.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"auth_id": map[string]any{"type": "string"}, "action": map[string]any{"type": "string"}, "username": map[string]any{"type": "string"}, "password": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -1867,7 +1866,7 @@ func (s *Server) registerDialogAndTransferTools() {
 }
 
 func (s *Server) registerMediaTools() {
-	s.addTool("", "tab_set_muted", "Mute or unmute a tab for local PC speakers (pre-mute audio loopback still receives audio).", map[string]any{
+	s.addTool("tab_set_muted", "Mute or unmute a tab for local PC speakers (pre-mute audio loopback still receives audio).", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "muted": map[string]any{"type": "boolean"}},
 		"required":   []string{"muted"},
@@ -1896,7 +1895,7 @@ func (s *Server) registerMediaTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "muted": muted}), nil
 	})
 
-	s.addTool("", "tab_audio_state", "Query a tab's mute and audibility state.", map[string]any{
+	s.addTool("tab_audio_state", "Query a tab's mute and audibility state.", map[string]any{
 		"type": "object", "properties": map[string]any{"tab_id": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tab, err := s.resolveTab(ctx, ms, args)
@@ -1915,7 +1914,7 @@ func (s *Server) registerMediaTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "muted": tab.Muted, "audible": tab.Audible}), nil
 	})
 
-	s.addTool("", "tab_zoom", "Set CSS zoom factor for a tab.", map[string]any{
+	s.addTool("tab_zoom", "Set CSS zoom factor for a tab.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "zoom": map[string]any{"type": "number"}},
 		"required":   []string{"zoom"},
@@ -1932,7 +1931,7 @@ func (s *Server) registerMediaTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "zoom": z}), nil
 	})
 
-	s.addTool("", "viewport_resize", "Resize the tab viewport metrics.", map[string]any{
+	s.addTool("viewport_resize", "Resize the tab viewport metrics.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "width": map[string]any{"type": "integer"}, "height": map[string]any{"type": "integer"}, "device_scale_factor": map[string]any{"type": "number"}, "mobile": map[string]any{"type": "boolean"}},
 		"required":   []string{"width", "height"},
@@ -1964,7 +1963,7 @@ func (s *Server) registerMediaTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "width": w, "height": h}), nil
 	})
 
-	s.addTool("", "find_in_page", "Search visible text on the current page and return match counts + snippets.", map[string]any{
+	s.addTool("find_in_page", "Search visible text on the current page and return match counts + snippets.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "query": map[string]any{"type": "string"}},
 		"required":   []string{"query"},
@@ -1997,7 +1996,7 @@ func (s *Server) registerMediaTools() {
 		return jsonResult(out), nil
 	})
 
-	s.addTool("", "pdf_export", "Render the current page to PDF via CDP Page.printToPDF.", map[string]any{
+	s.addTool("pdf_export", "Render the current page to PDF via CDP Page.printToPDF.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "output_path": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -2038,12 +2037,12 @@ func (s *Server) registerMediaTools() {
 	})
 
 	// media capability group
-	s.addTool("media", "media_status", "Return active on-demand video and audio capturer counts (0 when idle).", nil, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
+	s.addTool("media_status", "Return active on-demand video and audio capturer counts (0 when idle).", nil, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		v, a := s.media.Counts(ctx)
 		return jsonResult(map[string]any{"video_capturers": v, "audio_capturers": a}), nil
 	})
 
-	s.addTool("media", "stream_video_start", "Start strictly on-demand lightweight video streaming on :10787 (WebM VP9/AV1 or MJPEG/WebP).", map[string]any{
+	s.addTool("stream_video_start", "Start strictly on-demand lightweight video streaming on :10787 (WebM VP9/AV1 or MJPEG/WebP).", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id":        map[string]any{"type": "string"},
@@ -2106,7 +2105,7 @@ func (s *Server) registerMediaTools() {
 		}), nil
 	})
 
-	s.addTool("media", "stream_video_configure", "Dynamically adjust stream resolution, FPS, or bitrate mid-stream.", map[string]any{
+	s.addTool("stream_video_configure", "Dynamically adjust stream resolution, FPS, or bitrate mid-stream.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"stream_id": map[string]any{"type": "string"}, "resolution": map[string]any{"type": "string"}, "max_width": map[string]any{"type": "integer"}, "max_height": map[string]any{"type": "integer"}, "fps": map[string]any{"type": "integer"}, "bitrate_kbps": map[string]any{"type": "integer"}},
 		"required":   []string{"stream_id"},
@@ -2126,7 +2125,7 @@ func (s *Server) registerMediaTools() {
 		}), nil
 	})
 
-	s.addTool("media", "stream_video_stop", "Stop an active on-demand video stream immediately.", map[string]any{
+	s.addTool("stream_video_stop", "Stop an active on-demand video stream immediately.", map[string]any{
 		"type": "object", "properties": map[string]any{"stream_id": map[string]any{"type": "string"}, "tab_id": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		if sid := argStr(args, "stream_id"); sid != "" {
@@ -2139,7 +2138,7 @@ func (s *Server) registerMediaTools() {
 		return ToolCallResult{}, errors.New("stream_id or tab_id is required")
 	})
 
-	s.addTool("media", "stream_video_burst", "Capture N consecutive frames over interval_ms inline as MCP ImageContent blocks.", map[string]any{
+	s.addTool("stream_video_burst", "Capture N consecutive frames over interval_ms inline as MCP ImageContent blocks.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "count": map[string]any{"type": "integer"}, "interval_ms": map[string]any{"type": "integer"}, "format": map[string]any{"type": "string"}, "resolution": map[string]any{"type": "string"}, "max_width": map[string]any{"type": "integer"}, "max_height": map[string]any{"type": "integer"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -2230,7 +2229,7 @@ func (s *Server) registerMediaTools() {
 		return ToolCallResult{Content: blocks, StructuredContent: meta}, nil
 	})
 
-	s.addTool("media", "stream_audio_start", "Start strictly on-demand tab audio loopback streaming (Ogg/Opus default) with optional speaker mute.", map[string]any{
+	s.addTool("stream_audio_start", "Start strictly on-demand tab audio loopback streaming (Ogg/Opus default) with optional speaker mute.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id":            map[string]any{"type": "string"},
@@ -2273,13 +2272,13 @@ func (s *Server) registerMediaTools() {
 		}), nil
 	})
 
-	s.addTool("media", "stream_audio_stop", "Stop an active on-demand audio loopback stream immediately.", map[string]any{
+	s.addTool("stream_audio_stop", "Stop an active on-demand audio loopback stream immediately.", map[string]any{
 		"type": "object", "properties": map[string]any{"stream_id": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		return jsonResult(map[string]any{"stopped": s.media.StopAudio(argStr(args, "stream_id"))}), nil
 	})
 
-	s.addTool("media", "audio_capture_clip", "Attach audio loopback strictly for duration_ms and return an inline MCP AudioContent clip.", map[string]any{
+	s.addTool("audio_capture_clip", "Attach audio loopback strictly for duration_ms and return an inline MCP AudioContent clip.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id":            map[string]any{"type": "string"},
@@ -2333,7 +2332,7 @@ func (s *Server) registerMediaTools() {
 
 func (s *Server) registerOptionalCapTools() {
 	// network
-	s.addTool("network", "network_requests", "Return captured network requests for a tab (enables Network domain lazily on first call).", map[string]any{
+	s.addTool("network_requests", "Return captured network requests for a tab (enables Network domain lazily on first call).", map[string]any{
 		"type": "object", "properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tab, err := s.resolveTab(ctx, ms, args)
@@ -2356,7 +2355,7 @@ func (s *Server) registerOptionalCapTools() {
 		return jsonResult(map[string]any{"requests": logs}), nil
 	})
 
-	s.addTool("network", "network_request_body", "Fetch response body for a captured request_id.", map[string]any{
+	s.addTool("network_request_body", "Fetch response body for a captured request_id.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "request_id": map[string]any{"type": "string"}},
 		"required":   []string{"request_id"},
@@ -2377,7 +2376,7 @@ func (s *Server) registerOptionalCapTools() {
 		return jsonResult(out), nil
 	})
 
-	s.addTool("network", "network_conditions", "Simulate offline mode or latency/throughput throttling.", map[string]any{
+	s.addTool("network_conditions", "Simulate offline mode or latency/throughput throttling.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "offline": map[string]any{"type": "boolean"}, "latency_ms": map[string]any{"type": "number"}, "download_bps": map[string]any{"type": "number"}, "upload_bps": map[string]any{"type": "number"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -2407,7 +2406,7 @@ func (s *Server) registerOptionalCapTools() {
 	})
 
 	// storage
-	s.addTool("storage", "cookies_get", "Get cookies for the current agent's isolated BrowserContext.", nil, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
+	s.addTool("cookies_get", "Get cookies for the current agent's isolated BrowserContext.", nil, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		st, err := s.sessions.ExportState(ctx, ms.AgentID)
 		if err != nil {
 			return ToolCallResult{}, err
@@ -2417,7 +2416,7 @@ func (s *Server) registerOptionalCapTools() {
 		return jsonResult(map[string]any{"cookies": c}), nil
 	})
 
-	s.addTool("storage", "cookies_clear", "Clear cookies in the current agent's isolated BrowserContext.", nil, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
+	s.addTool("cookies_clear", "Clear cookies in the current agent's isolated BrowserContext.", nil, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tab, err := s.resolveTab(ctx, ms, args)
 		if err != nil {
 			return ToolCallResult{}, err
@@ -2428,7 +2427,7 @@ func (s *Server) registerOptionalCapTools() {
 		return jsonResult(map[string]any{"cleared": true}), nil
 	})
 
-	s.addTool("storage", "storage_get", "Read localStorage or sessionStorage keys from a tab.", map[string]any{
+	s.addTool("storage_get", "Read localStorage or sessionStorage keys from a tab.", map[string]any{
 		"type": "object", "properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "kind": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tab, err := s.resolveTab(ctx, ms, args)
@@ -2451,7 +2450,7 @@ func (s *Server) registerOptionalCapTools() {
 	})
 
 	// devtools
-	s.addTool("devtools", "console_messages", "Read browser console/log messages captured for a tab.", map[string]any{
+	s.addTool("console_messages", "Read browser console/log messages captured for a tab.", map[string]any{
 		"type": "object", "properties": map[string]any{"tab_id": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tab, err := s.resolveTab(ctx, ms, args)
@@ -2471,7 +2470,7 @@ func (s *Server) registerOptionalCapTools() {
 		return jsonResult(map[string]any{"messages": msgs}), nil
 	})
 
-	s.addTool("devtools", "performance_trace_start", "Start Chromium performance tracing.", nil, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
+	s.addTool("performance_trace_start", "Start Chromium performance tracing.", nil, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		if s.browser == nil {
 			return jsonResult(map[string]any{"started": true}), nil
 		}
@@ -2487,7 +2486,7 @@ func (s *Server) registerOptionalCapTools() {
 		return jsonResult(map[string]any{"started": true}), nil
 	})
 
-	s.addTool("devtools", "performance_trace_stop", "Stop performance tracing and return collected event count.", nil, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
+	s.addTool("performance_trace_stop", "Stop performance tracing and return collected event count.", nil, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		if s.browser == nil {
 			return jsonResult(map[string]any{"events": 0}), nil
 		}
@@ -2511,7 +2510,7 @@ func (s *Server) registerOptionalCapTools() {
 	})
 
 	// stealth
-	s.addTool("stealth", "argentum_stealth_status", "Inspect active ARGENTUM_CONFIG stealth profile and ControlBridge connectivity.", nil, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
+	s.addTool("argentum_stealth_status", "Inspect active ARGENTUM_CONFIG stealth profile and ControlBridge connectivity.", nil, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		rawCfg := os.Getenv("ARGENTUM_CONFIG")
 		return jsonResult(map[string]any{
 			"control_bridge_available": s.ctrl != nil && s.ctrl.Available(),

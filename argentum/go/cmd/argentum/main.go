@@ -170,7 +170,6 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 			Control:           ctrlClient,
 			Port:              boundPort,
 			BaseURL:           baseURL,
-			Capabilities:      opts.MCPCaps,
 			AllowUploadDirs:   opts.MCPAllowUploadDir,
 			DownloadDir:       opts.MCPDownloadDir,
 			IsolatedByDefault: opts.MCPIsolated,

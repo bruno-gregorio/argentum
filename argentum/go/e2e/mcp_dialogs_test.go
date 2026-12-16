@@ -20,7 +20,6 @@ func TestMCP_JSModalsPushPullAndAutoPolicies(t *testing.T) {
 
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort:    0,
-		Caps:       "all",
 		WaitForMCP: true,
 		Headless:   true,
 	})
@@ -112,7 +111,6 @@ func TestMCP_FileUploadChooserSandboxAndDownload(t *testing.T) {
 
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort: 0,
-		Caps:    "all",
 		ExtraArgs: []string{
 			"--mcp-allow-upload-dir=" + allowedDir,
 			"--mcp-download-dir=" + dlDir,

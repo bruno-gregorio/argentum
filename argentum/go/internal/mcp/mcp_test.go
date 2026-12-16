@@ -70,11 +70,10 @@ func TestDiscoveryFileRoundTrip(t *testing.T) {
 	}
 }
 
-func TestServerHTTPAndStdioProxyAndCapGating(t *testing.T) {
-	// Default core-only server.
-	coreSrv := NewServer(ServerConfig{Capabilities: []string{"core"}})
-	defer coreSrv.Close()
-	ts := httptest.NewServer(coreSrv.Handler())
+func TestServerHTTPAndStdioProxyAllToolsExposed(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -90,13 +89,17 @@ func TestServerHTTPAndStdioProxyAndCapGating(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
+	seen := make(map[string]bool, len(tools))
 	for _, tl := range tools {
-		if tl.Name == "stream_video_start" || tl.Name == "network_requests" {
-			t.Fatalf("tool %q should be gated out when only core caps enabled", tl.Name)
+		seen[tl.Name] = true
+	}
+	for _, want := range []string{"stream_video_start", "network_requests", "input_sequence", "cookies_get", "console_messages", "argentum_stealth_status"} {
+		if !seen[want] {
+			t.Fatalf("expected tool %q to be available without capability flags", want)
 		}
 	}
-	if _, err := c.CallTool(ctx, "stream_video_start", nil); err == nil {
-		t.Fatal("expected calling disabled capability tool to error")
+	if _, err := c.CallTool(ctx, "argentum_stealth_status", nil); err != nil {
+		t.Fatalf("expected stealth tool to be callable without flags: %v", err)
 	}
 
 	// Subscribe + verify RunStdioProxy bridges JSON-RPC over pipes to HTTP server.
@@ -122,7 +125,7 @@ func TestServerHTTPAndStdioProxyAndCapGating(t *testing.T) {
 }
 
 func TestScreenshotResolutionValidation(t *testing.T) {
-	srv := NewServer(ServerConfig{Capabilities: []string{"core"}})
+	srv := NewServer(ServerConfig{})
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()

@@ -26,7 +26,6 @@ func TestMCP_CrossBranchStealthAndForegroundRegression(t *testing.T) {
 
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort:    0,
-		Caps:       "all",
 		Env:        []string{"ARGENTUM_CONFIG=" + cfgJSON},
 		WaitForMCP: true,
 		Headless:   true,
@@ -83,7 +82,6 @@ func TestMCP_MiniGameGauntletDeterministicBot(t *testing.T) {
 
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort:    0,
-		Caps:       "all",
 		ExtraArgs:  []string{"--mcp-download-dir=" + dlDir},
 		WaitForMCP: true,
 		Headless:   true,

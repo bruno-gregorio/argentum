@@ -27,41 +27,16 @@ import (
 
 // ServerConfig configures the bundled Go MCP server.
 type ServerConfig struct {
-	Browser          *cdp.Browser
-	Control          *control.Client
-	Port             int
-	BaseURL          string
-	Capabilities     []string // e.g. ["core"], ["all"], ["input-advanced", "media", "network", "storage", "devtools", "stealth"]
-	AllowUploadDirs  []string
-	DownloadDir      string
-	Quotas           session.Quotas
+	Browser           *cdp.Browser
+	Control           *control.Client
+	Port              int
+	BaseURL           string
+	AllowUploadDirs   []string
+	DownloadDir       string
+	Quotas            session.Quotas
 	DefaultAgentID    string
 	DefaultStealthOn  bool
 	IsolatedByDefault bool
-}
-
-// CapSet represents enabled optional MCP capability groups.
-type CapSet map[string]bool
-
-// ParseCapabilities parses a comma-separated --mcp-caps list into a CapSet.
-func ParseCapabilities(list []string) CapSet {
-	caps := make(CapSet)
-	for _, raw := range list {
-		for _, item := range strings.Split(raw, ",") {
-			k := strings.ToLower(strings.TrimSpace(item))
-			if k == "" || k == "core" {
-				continue
-			}
-			if k == "all" {
-				for _, g := range []string{"input-advanced", "media", "network", "storage", "devtools", "stealth"} {
-					caps[g] = true
-				}
-				continue
-			}
-			caps[k] = true
-		}
-	}
-	return caps
 }
 
 type mcpSession struct {
@@ -141,7 +116,6 @@ func newTabRuntimeState() *tabRuntimeState {
 // Server exposes Argentum browser automation over MCP Streamable HTTP, stdio, and passive /streams/... routes.
 type Server struct {
 	cfg      ServerConfig
-	caps     CapSet
 	browser  *cdp.Browser
 	ctrl     *control.Client
 	sessions *session.Manager
@@ -165,7 +139,6 @@ type Server struct {
 
 type toolEntry struct {
 	Def     ToolDef
-	Cap     string // "" for core
 	Handler func(ctx context.Context, sess *mcpSession, args map[string]any) (ToolCallResult, error)
 }
 
@@ -180,13 +153,11 @@ func NewServer(cfg ServerConfig) *Server {
 		cfg.DefaultAgentID = "default"
 	}
 
-	caps := ParseCapabilities(cfg.Capabilities)
 	pol := events.DefaultPolicyConfig()
 	pol.DownloadDir = cfg.DownloadDir
 
 	s := &Server{
 		cfg:         cfg,
-		caps:        caps,
 		browser:     cfg.Browser,
 		ctrl:        cfg.Control,
 		events:      events.NewBroker(pol),
@@ -249,6 +220,8 @@ func (s *Server) Handler() http.Handler {
 		v, a := s.media.Counts(r.Context())
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok":              true,
+			"server":          "argentum-mcp",
+			"port":            s.cfg.Port,
 			"video_capturers": v,
 			"audio_capturers": a,
 		})
@@ -1057,9 +1030,7 @@ func (s *Server) handleRequest(ctx context.Context, ms *mcpSession, req RPCReque
 	case "tools/list":
 		defs := make([]ToolDef, 0, len(s.tools))
 		for _, te := range s.tools {
-			if te.Cap == "" || s.caps[te.Cap] {
-				defs = append(defs, te.Def)
-			}
+			defs = append(defs, te.Def)
 		}
 		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"tools": defs}}
 
@@ -1074,9 +1045,6 @@ func (s *Server) handleRequest(ctx context.Context, ms *mcpSession, req RPCReque
 		te, ok := s.toolMap[p.Name]
 		if !ok {
 			return RPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32601, Message: fmt.Sprintf("unknown tool %q", p.Name)}}
-		}
-		if te.Cap != "" && !s.caps[te.Cap] {
-			return RPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32601, Message: fmt.Sprintf("tool %q requires capability %q (--mcp-caps)", p.Name, te.Cap)}}
 		}
 		res, err := te.Handler(ctx, ms, p.Arguments)
 		if err != nil {

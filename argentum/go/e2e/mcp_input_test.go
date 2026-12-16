@@ -60,7 +60,6 @@ func TestMCP_HeldKeysChordsRepeatAndSequence(t *testing.T) {
 
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort:    0,
-		Caps:       "all",
 		WaitForMCP: true,
 		Headless:   true,
 	})
@@ -162,7 +161,6 @@ func TestMCP_DualModeDragPercentCoordsAndTouch(t *testing.T) {
 
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort:    0,
-		Caps:       "all",
 		WaitForMCP: true,
 		Headless:   true,
 	})
@@ -272,7 +270,6 @@ func TestMCP_PointerLockNativeRelativeDeltas(t *testing.T) {
 
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort:    0,
-		Caps:       "all",
 		WaitForMCP: true,
 		Headless:   true,
 	})
@@ -315,7 +312,6 @@ func TestMCP_InputSequenceWithPercentDragAndDrop(t *testing.T) {
 
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		MCPPort:    0,
-		Caps:       "all",
 		WaitForMCP: true,
 		Headless:   true,
 	})

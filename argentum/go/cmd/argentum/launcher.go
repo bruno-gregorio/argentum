@@ -34,7 +34,6 @@ type LauncherOptions struct {
 	MCPPort           int
 	HasMCPPort        bool
 	MCPMaxPorts       int
-	MCPCaps           []string
 	MCPAllowUploadDir []string
 	MCPDownloadDir    string
 	MCPMaxSessions    int
@@ -163,13 +162,6 @@ func ParseFlags(args []string) (LauncherOptions, []string, error) {
 				return opts, nil, fmt.Errorf("invalid --mcp-max-ports %q", val)
 			}
 			opts.MCPMaxPorts = n
-		case arg == "--mcp-caps" || strings.HasPrefix(arg, "--mcp-caps="):
-			val, nextI, err := readValue(i, "--mcp-caps")
-			if err != nil {
-				return opts, nil, err
-			}
-			i = nextI
-			opts.MCPCaps = append(opts.MCPCaps, val)
 		case arg == "--mcp-allow-upload-dir" || strings.HasPrefix(arg, "--mcp-allow-upload-dir="):
 			val, nextI, err := readValue(i, "--mcp-allow-upload-dir")
 			if err != nil {
