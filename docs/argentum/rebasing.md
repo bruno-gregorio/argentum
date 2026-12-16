@@ -5,7 +5,7 @@ Branching model, squashable feature branch registry, and procedures for syncing 
 ## Branch Model
 
 - **`master`**: Strict fast-forward mirror of `upstream/master` (`ungoogled-chromium`). Never receives Argentum commits.
-- **`main`**: Strict base on `master`. Every commit above `master` is a single squashed commit representing one registered squashable feature branch, applied in **Squashable Branches (Squash Order)** sequence.
+- **`main`**: Strict base on `master`. Every commit above `master` is a single squashed commit representing one registered squashable feature branch, applied in **Squashable Branches (Squash Order)** sequence. `main` never accepts direct `git commit`, `git merge`, or `git cherry-pick` operations and is generated exclusively by `scripts/rebuild_main_squash.py` (guarded by `.githooks/`).
 - **Squashable feature branches**: Topic branches where changes are developed as small, atomic commits, stacked in squash order (each branch rebased onto the preceding branch) and squashed onto `main` (1:1 mapping with commits on `main`).
 
 ## Squashable Branches (Squash Order)
@@ -17,7 +17,7 @@ Branching model, squashable feature branch registry, and procedures for syncing 
 
 ## Rules
 
-- Never commit Argentum changes to `master`; keep `master` strictly fast-forwardable from `upstream/master`.
+- Never commit, merge, or cherry-pick directly onto `master` or `main` (never bypass `.githooks/` with `--no-verify`); keep `master` strictly fast-forwardable from `upstream/master` and regenerate `main` exclusively via `scripts/rebuild_main_squash.py`.
 - Keep `main` strictly based on `master` with exactly one squashed commit per registered feature branch, squashed in **Squashable Branches (Squash Order)** sequence (`1.` → `2.` → ...).
 - Rebase each dependent feature branch onto the preceding squashable branch so the stack matches the squash order.
 - Develop work on feature branches in small, atomic, additive commits to minimize conflict surface.
@@ -26,27 +26,29 @@ Branching model, squashable feature branch registry, and procedures for syncing 
 
 ## Integrating a Feature Branch into main
 
-1. **Rebase the feature branch onto the preceding branch (or `main`)**:
+1. **Enable tracked Git hooks (one-time per clone)**:
+
+   ```sh
+   uv run ./scripts/install_git_hooks.py
+   ```
+
+2. **Commit atomic changes on the owning feature branch** (registering any new branch at the end of **Squashable Branches (Squash Order)**; `.githooks/pre-commit` blocks cross-branch merge conflicts and Chromium patch conflicts):
 
    ```sh
    git checkout <branch>
-   git rebase <preceding-branch-or-main>
-   ```
-
-2. **Squash-merge the feature branch into `main`**:
-
-   ```sh
-   git checkout main
-   git merge --squash <branch>
    git commit
    ```
 
-3. **Fold follow-up updates into the branch's existing `main` commit (if already present)**: If `<branch>` already has a squashed commit on `main`, fold the new squashed commit into it with `git rebase -i master` (`squash` or `fixup`) so `main` retains one commit per registered branch.
-
-4. **Run validation**: Execute the local checks listed in [contributing.md](contributing.md), or restack and rebuild `main` deterministically:
+3. **Restack downstream branches and regenerate `main`**:
 
    ```sh
    uv run ./scripts/rebuild_main_squash.py --restack
+   ```
+
+4. **Run validation**:
+
+   ```sh
+   uv run ./scripts/check_squash_stack.py
    ```
 
 ## Syncing Upstream & Rebasing main
