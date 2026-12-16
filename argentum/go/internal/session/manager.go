@@ -62,6 +62,7 @@ type Tab struct {
 	TargetID         string    `json:"target_id"`
 	SessionID        string    `json:"cdp_session_id"`
 	BrowserContextID string    `json:"browser_context_id,omitempty"`
+	WindowID         int       `json:"window_id,omitempty"`
 	AgentID          string    `json:"agent_id"`
 	SessionKey       string    `json:"session_key"`
 	URL              string    `json:"url"`
@@ -297,6 +298,7 @@ func (m *Manager) CreateTabWithIsolation(ctx context.Context, agentID, sessionKe
 	}
 
 	var targetID, cdpSessionID string
+	var windowID int
 	if m.browser != nil {
 		urlToOpen := initialURL
 		if urlToOpen == "" {
@@ -344,6 +346,14 @@ func (m *Manager) CreateTabWithIsolation(ctx context.Context, agentID, sessionKe
 		if urlToOpen != "about:blank" {
 			_, _ = m.browser.Send(ctx, cdpSessionID, "Page.navigate", map[string]any{"url": urlToOpen})
 		}
+		if winRaw, werr := m.browser.Send(ctx, "", "Browser.getWindowForTarget", map[string]any{"targetId": targetID}); werr == nil {
+			var winRes struct {
+				WindowID int `json:"windowId"`
+			}
+			if json.Unmarshal(winRaw, &winRes) == nil {
+				windowID = winRes.WindowID
+			}
+		}
 	} else {
 		n := m.nextID.Add(1)
 		targetID = fmt.Sprintf("target-%d", n)
@@ -355,6 +365,7 @@ func (m *Manager) CreateTabWithIsolation(ctx context.Context, agentID, sessionKe
 		TargetID:         targetID,
 		SessionID:        cdpSessionID,
 		BrowserContextID: ac.BrowserContextID,
+		WindowID:         windowID,
 		AgentID:          agentID,
 		SessionKey:       sessionKey,
 		URL:              initialURL,
@@ -460,6 +471,7 @@ func (m *Manager) ListTabs(agentID, sessionKey string, isAdmin bool) []Tab {
 			TargetID:         tb.TargetID,
 			SessionID:        tb.SessionID,
 			BrowserContextID: tb.BrowserContextID,
+			WindowID:         tb.WindowID,
 			AgentID:          tb.AgentID,
 			SessionKey:       tb.SessionKey,
 			URL:              tb.URL,
