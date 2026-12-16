@@ -402,7 +402,7 @@ func TestStealth_AppImageSmoke(t *testing.T) {
 			t,
 			appImage,
 			[]string{"APPIMAGE_EXTRACT_AND_RUN=1"},
-			[]string{"--argentum-profile", "--argentum-os=windows", "--argentum-seed=133742"},
+			[]string{"--new-instance", "--argentum-profile", "--argentum-os=windows", "--argentum-seed=133742"},
 			true,
 			45*time.Second,
 		)
