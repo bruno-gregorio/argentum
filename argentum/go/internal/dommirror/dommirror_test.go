@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestSerializeXMLPruningShadowAndRefs(t *testing.T) {
+func TestSerializeXMLPruningAndShadow(t *testing.T) {
 	root := CDPNode{
 		NodeType: 9,
 		Children: []CDPNode{
@@ -81,8 +81,8 @@ func TestSerializeXMLPruningShadowAndRefs(t *testing.T) {
 	if !strings.Contains(xmlStr, `<ag-shadow-root mode="closed">`) {
 		t.Fatalf("expected shadow root expansion:\n%s", xmlStr)
 	}
-	if !strings.Contains(xmlStr, `data-ag-ref="`) || res.Refs["d4"] != 42 {
-		t.Fatalf("expected button ref d4 -> 42, got refs=%v\n%s", res.Refs, xmlStr)
+	if strings.Contains(xmlStr, "data-ag-") {
+		t.Fatalf("attributes that the page does not have:\n%s", xmlStr)
 	}
 
 	dec := xml.NewDecoder(bytes.NewReader(res.XML))
@@ -132,30 +132,25 @@ func TestSerializeXML_NestsIframeContent(t *testing.T) {
 	el := func(name string, id int64, children ...CDPNode) CDPNode {
 		return CDPNode{NodeType: 1, NodeName: name, LocalName: strings.ToLower(name), BackendNodeID: id, Children: children}
 	}
-	doc := func(session string, root CDPNode) *CDPNode {
-		return &CDPNode{NodeType: 9, NodeName: "#document", SessionID: session, Children: []CDPNode{root}}
+	doc := func(root CDPNode) *CDPNode {
+		return &CDPNode{NodeType: 9, NodeName: "#document", Children: []CDPNode{root}}
 	}
 	inner := el("IFRAME", 7)
-	inner.ContentDocument = doc("", el("HTML", 8))
+	inner.ContentDocument = doc(el("HTML", 8))
 	outer := el("IFRAME", 2, CDPNode{NodeType: 3, NodeName: "#text", NodeValue: "fallback"})
-	outer.ContentDocument = doc("child", el("HTML", 2, inner))
-	res := SerializeXML(*doc("", el("HTML", 1, outer, el("P", 3))), SerializeOptions{TabID: "t"})
-	want := `<html data-ag-ref="d1">
-  <iframe data-ag-ref="d2">
-    <html data-ag-ref="d3">
-      <iframe data-ag-ref="d4">
-        <html data-ag-ref="d5"/>
+	outer.ContentDocument = doc(el("HTML", 2, inner))
+	res := SerializeXML(*doc(el("HTML", 1, outer, el("P", 3))), SerializeOptions{TabID: "t"})
+	want := `<html>
+  <iframe>
+    <html>
+      <iframe>
+        <html/>
       </iframe>
     </html>
   </iframe>
-  <p data-ag-ref="d6"/>
+  <p/>
 </html>`
 	if !strings.Contains(string(res.XML), want) {
 		t.Errorf("got:\n%s\nwant:\n%s", res.XML, want)
-	}
-	for ref, session := range map[string]string{"d1": "", "d2": "", "d3": "child", "d4": "child", "d5": "child", "d6": ""} {
-		if res.RefSessions[ref] != session {
-			t.Errorf("%s has session %q, want %q", ref, res.RefSessions[ref], session)
-		}
 	}
 }

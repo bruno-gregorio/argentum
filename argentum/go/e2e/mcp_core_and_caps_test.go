@@ -88,15 +88,14 @@ func TestMCP_CoreSnapshotNetworkStorageDevtoolsPDF(t *testing.T) {
 		t.Fatal("expected captured network requests after reload")
 	}
 
-	// 4) Read-only DOM XML virtual file (dom_mirror + argentum://tabs/<id>/dom.xml + d* ref click + cleanup).
+	// 4) Read-only DOM XML virtual file (dom_mirror + argentum://tabs/<id>/dom.xml + cleanup).
 	var mirrorOut struct {
 		Path     string `json:"path"`
 		URI      string `json:"uri"`
-		Refs     int    `json:"refs"`
 		ReadOnly bool   `json:"readonly"`
 	}
 	mustCallToolJSON(t, ctx, c, "dom_mirror", map[string]any{"tab_id": tab.ID, "live": true}, &mirrorOut)
-	if !mirrorOut.ReadOnly || mirrorOut.Refs == 0 {
+	if !mirrorOut.ReadOnly {
 		t.Fatalf("unexpected dom_mirror result: %+v", mirrorOut)
 	}
 	st, err := os.Stat(mirrorOut.Path)
@@ -125,21 +124,13 @@ func TestMCP_CoreSnapshotNetworkStorageDevtoolsPDF(t *testing.T) {
 	if strings.Contains(xmlText, "<script") || strings.Contains(xmlText, "<style") {
 		t.Fatalf("expected <script> and <style> to be pruned from DOM mirror")
 	}
-	re := regexp.MustCompile(`<button[^>]*data-ag-ref="(d[0-9]+)"[^>]*id="btn-alert"`)
-	m := re.FindStringSubmatch(xmlText)
-	if len(m) < 2 {
-		reAlt := regexp.MustCompile(`<button[^>]*id="btn-alert"[^>]*data-ag-ref="(d[0-9]+)"`)
-		m = reAlt.FindStringSubmatch(xmlText)
+	if !regexp.MustCompile(`<button[^>]* id="btn-alert"`).MatchString(xmlText) || strings.Contains(xmlText, "data-ag-ref") {
+		t.Fatalf("want #btn-alert as the page has it:\n%s", xmlText)
 	}
-	if len(m) < 2 {
-		t.Fatalf("could not find #btn-alert with data-ag-ref in XML mirror")
-	}
-	btnRef := m[1]
-	mustCallToolJSON(t, ctx, c, "element_box", map[string]any{"tab_id": tab.ID, "ref": btnRef}, nil)
 
 	resContents, err := c.ReadResource(ctx, mirrorOut.URI)
-	if err != nil || len(resContents) == 0 || !strings.Contains(resContents[0].Text, btnRef) {
-		t.Fatalf("ReadResource(%s) failed or missing %s: %v", mirrorOut.URI, btnRef, err)
+	if err != nil || len(resContents) == 0 || !strings.Contains(resContents[0].Text, "btn-alert") {
+		t.Fatalf("ReadResource(%s) failed or is missing #btn-alert: %v", mirrorOut.URI, err)
 	}
 
 	// Verify live mode updates the mirror on DOM mutation.

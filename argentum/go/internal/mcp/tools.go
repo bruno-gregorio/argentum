@@ -248,7 +248,7 @@ func (s *Server) resolveElementBox(ctx context.Context, tab *session.Tab, ref, s
 	case ref != "":
 		var ok bool
 		if node, ok = s.refNode(tab, ref); !ok {
-			return boxBounds{}, node, fmt.Errorf("unknown element ref %q (call page_snapshot or dom_mirror first)", ref)
+			return boxBounds{}, node, fmt.Errorf("unknown element ref %q (call page_snapshot first)", ref)
 		}
 	case selector != "":
 		var err error
@@ -774,14 +774,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		}
 		rt := s.runtimeFor(tab.ID)
 		rt.mu.Lock()
-		for k := range rt.refs {
-			if strings.HasPrefix(k, "e") {
-				delete(rt.refs, k)
-			}
-		}
-		for k, v := range refs {
-			rt.refs[k] = v
-		}
+		rt.refs = refs
 		rt.mu.Unlock()
 
 		return jsonResult(map[string]any{
@@ -791,7 +784,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		}), nil
 	})
 
-	s.addTool("dom_mirror", "Write the tab's DOM to a read-only indented XML file and return its path. Elements have data-ag-ref attributes (d1 and up) that work as refs. The content of each iframe is nested in its tag. Form fields have their current value, checked, and selected attributes, not the ones the page started with.", map[string]any{
+	s.addTool("dom_mirror", "Write the tab's DOM to a read-only indented XML file and return its path. To act on an element you find there, pass a CSS selector for it, or take a page_snapshot for refs. The content of each iframe is nested in its tag. Form fields have their current value, checked, and selected attributes, not the ones the page started with.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id": map[string]any{"type": "string"},
@@ -1727,7 +1720,7 @@ func (s *Server) registerDialogAndTransferTools() {
 		if ref := argStr(args, "ref"); ref != "" {
 			var ok bool
 			if node, ok = s.refNode(tab, ref); !ok {
-				return ToolCallResult{}, fmt.Errorf("unknown element ref %q (call page_snapshot or dom_mirror first)", ref)
+				return ToolCallResult{}, fmt.Errorf("unknown element ref %q (call page_snapshot first)", ref)
 			}
 		} else if sel := argStr(args, "selector"); sel != "" {
 			if node, err = s.findNode(ctx, tab, sel); err != nil {

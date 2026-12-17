@@ -373,7 +373,7 @@ type describedNode struct {
 	} `json:"node"`
 }
 
-// refNode looks up a ref from page_snapshot or dom_mirror.
+// refNode looks up a ref from page_snapshot.
 func (s *Server) refNode(tab *session.Tab, ref string) (nodeRef, bool) {
 	rt := s.runtimeFor(tab.ID)
 	rt.mu.Lock()
@@ -487,7 +487,7 @@ func (s *Server) sessionToPage(ctx context.Context, tab *session.Tab, sessionID 
 	for sessionID != tab.SessionID {
 		fs, ok := s.frameSession(sessionID)
 		if !ok {
-			return nil, errors.New("the iframe is gone; take a new page_snapshot or dom_mirror")
+			return nil, errors.New("the iframe is gone; take a new page_snapshot")
 		}
 		var err error
 		if points, err = s.leaveFrame(ctx, fs.parent, fs.frameID, points); err != nil {
@@ -537,7 +537,6 @@ func (s *Server) expandFrames(ctx context.Context, sessionID string, root *dommi
 			}
 			child, ok := remote[n.FrameID]
 			if ok && s.sendFrame(ctx, child, "DOM.getDocument", map[string]any{"depth": -1, "pierce": true}, &doc) == nil && doc.Root != nil {
-				doc.Root.SessionID = child
 				s.expandFrames(ctx, child, doc.Root)
 				n.ContentDocument = doc.Root
 			} else {
@@ -794,11 +793,4 @@ func (s *Server) snapshot(ctx context.Context, tab *session.Tab, boxes bool) ([]
 		}
 	}
 	return lines, refs, nil
-}
-
-func firstNonEmpty(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }
