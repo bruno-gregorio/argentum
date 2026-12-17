@@ -95,7 +95,7 @@ func TestRejectsMistakes(t *testing.T) {
 		"name: a\nscreen: {width: 10}":                            "screen",
 		"name: a\nflags: [--user-data-dir=/x]":                    "user-data-dir",
 		"name: a\nflags: [disable-gpu]":                           "must start with --",
-		"name: a\nstartUrls: [--no-sandbox]":                      "not a URL",
+		"name: a\nstartUrls: [https://a.example]":                 "remove it",
 		"name: a\nspoof: {os: beos}":                              "beos",
 		"name: a\nspoof: {geoip: true, locale: pt-BR}":            "geoip",
 		"name: a\nspoof: {overrides: {navigator: {userAgnt: x}}}": "userAgnt",
@@ -157,7 +157,7 @@ func TestSettingsID(t *testing.T) {
 		return got
 	}
 	base := id("a/argentum.yaml", "name: app\nscreen: {width: 800, height: 600}\nspoof: {overrides: {seed: 1234567890123456789, locale: pt-BR}}")
-	same := id("b/argentum.json", `{"name":"app","description":"x","startUrls":["a.example"],
+	same := id("b/argentum.json", `{"name":"app","description":"x",
 		"spoof":{"overrides":{"locale":"pt-BR", "seed":1234567890123456789}},"screen":{"height":600,"width":800,"scale":1}}`)
 	if same != base {
 		t.Error("the same settings must match across files and formats")

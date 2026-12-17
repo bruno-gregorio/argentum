@@ -174,14 +174,6 @@ func withExtensions(args []string, p *project.Config) ([]string, error) {
 	return append([]string{"--load-extension=" + strings.Join(paths, ",")}, rest...), nil
 }
 
-// withStartURLs opens the project's pages when the command line names none.
-func withStartURLs(args []string, p *project.Config) []string {
-	if p == nil || len(urlsFromArgs(args)) > 0 {
-		return args
-	}
-	return append(args, p.StartURLs...)
-}
-
 // lockProject makes this process the only one running the project. If another already is, it returns
 // that instance and no lock. One that is still starting or stopping is waited for.
 func lockProject(p *project.Config) (*os.File, mcp.DiscoveryInfo, error) {

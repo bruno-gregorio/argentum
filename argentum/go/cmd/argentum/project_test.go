@@ -24,7 +24,7 @@ func TestProjectConfigBecomesFlags(t *testing.T) {
 		}
 		return tmp
 	}
-	dir := write("name: app\nheadless: true\nproxy: http://file:1\nscreen: {width: 1000, height: 500, scale: 2}\nstartUrls: [https://a.example]")
+	dir := write("name: app\nheadless: true\nproxy: http://file:1\nscreen: {width: 1000, height: 500, scale: 2}")
 
 	prepare := func(args ...string) LaunchSpec {
 		t.Helper()
@@ -44,12 +44,6 @@ func TestProjectConfigBecomesFlags(t *testing.T) {
 	}
 	if spec.Options.UserDataDir != spec.Options.Project.UserDataDir {
 		t.Errorf("user data dir = %q", spec.Options.UserDataDir)
-	}
-	if got := withStartURLs(spec.Args, spec.Options.Project); got[len(got)-1] != "https://a.example" {
-		t.Errorf("start page missing: %q", got)
-	}
-	if got := withStartURLs([]string{"https://b.example"}, spec.Options.Project); len(got) != 1 {
-		t.Errorf("a typed page replaces the start pages: %q", got)
 	}
 	if spec := prepare("--config", dir, "--headed"); hasSwitch(spec.Args, "headless") || !spec.Options.Headed {
 		t.Errorf("--headed kept headless: %q", spec.Args)

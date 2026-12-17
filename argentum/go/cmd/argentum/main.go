@@ -72,7 +72,6 @@ func main() {
 	}
 
 	if spec.Options.DisableMCP {
-		spec.Args = withStartURLs(spec.Args, spec.Options.Project)
 		spec.Args = withHeadlessScreen(withHeadlessFallback(spec.Args, spec.Env, resolveDiscoveryDir(spec.Options), os.Stderr))
 		os.Exit(execBrowser(spec))
 	}
@@ -196,7 +195,6 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 			fmt.Fprintf(os.Stderr, "argentum: MCP port %d for project %q is in use: %v\n", port, p.Name, bindErr)
 			return 1
 		}
-		chromeArgs = withStartURLs(chromeArgs, p)
 	} else if !opts.NewInstance && opts.MCPPort > 0 {
 		switch mcp.ProbeMCPPort(context.Background(), opts.MCPPort) {
 		case mcp.PortLiveArgentum:

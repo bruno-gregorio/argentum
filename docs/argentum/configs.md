@@ -11,7 +11,6 @@ name: my-shop
 headless: true
 screen: { width: 1920, height: 1080, scale: 1 }
 proxy: socks5://127.0.0.1:1080
-startUrls: [https://example.com]
 spoof:
   os: windows
   locale: pt-BR
@@ -46,7 +45,6 @@ flags:
 - **`screen`**: `width`, `height`, and `scale`, as pages see them in `screen.width`, `screen.height`, and `devicePixelRatio`. Sets the simulated monitor in headless mode, and the reported one when `spoof` is set. Defaults to the spoofed computer's screen, or 1920x1080.
 - **`window`**: Initial `width` and `height`.
 - **`proxy`**: Same as `--proxy-server`.
-- **`startUrls`**: Pages to open at startup if the command line names none.
 - **`spoof`**: The computer that websites see. Omit it to spoof nothing; `spoof: {}` uses the defaults.
   - `os`: `windows`, `macos`, or `linux`. Defaults to the real one.
   - `seed`: Picks the hardware. Defaults to a fixed value per project.
