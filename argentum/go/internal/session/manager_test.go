@@ -88,7 +88,7 @@ func TestManagerSharedWindowDefaultAndOverrides(t *testing.T) {
 	m := NewManager(nil, nil, DefaultQuotas())
 
 	// First agent defaults to shared main window (empty BrowserContextID).
-	ac1, _, err := m.EnsureSession(ctx, "agent-1", "task-1", "", "")
+	ac1, _, err := m.EnsureSession(ctx, "agent-1", "task-1", "")
 	if err != nil {
 		t.Fatalf("EnsureSession agent-1: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestManagerSharedWindowDefaultAndOverrides(t *testing.T) {
 	}
 
 	// Second distinct agent auto-isolates for multi-agent cookie/storage isolation.
-	ac2, _, err := m.EnsureSession(ctx, "agent-2", "task-1", "", "")
+	ac2, _, err := m.EnsureSession(ctx, "agent-2", "task-1", "")
 	if err != nil {
 		t.Fatalf("EnsureSession agent-2: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestManagerSharedWindowDefaultAndOverrides(t *testing.T) {
 
 	// Explicit isolated=false forces shared window even for another agent.
 	f := false
-	ac3, _, err := m.EnsureSessionWithIsolation(ctx, "agent-3", "task-1", "", "", &f)
+	ac3, _, err := m.EnsureSessionWithIsolation(ctx, "agent-3", "task-1", "", &f)
 	if err != nil {
 		t.Fatalf("EnsureSession agent-3 shared override: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestManagerSharedWindowDefaultAndOverrides(t *testing.T) {
 	if _, err := m.CloseSession(ctx, "agent-1", ""); err != nil {
 		t.Fatalf("CloseSession agent-1: %v", err)
 	}
-	ac4, _, err := m.EnsureSession(ctx, "agent-4", "task-1", "", "")
+	ac4, _, err := m.EnsureSession(ctx, "agent-4", "task-1", "")
 	if err != nil {
 		t.Fatalf("EnsureSession agent-4: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestManagerSharedWindowDefaultAndOverrides(t *testing.T) {
 	// Explicit IsolatedByDefault (e.g. --mcp-isolated) isolates even the first agent.
 	mIso := NewManager(nil, nil, DefaultQuotas())
 	mIso.SetDefaultSharedWindow(false)
-	acIso, _, err := mIso.EnsureSession(ctx, "agent-iso", "task-1", "", "")
+	acIso, _, err := mIso.EnsureSession(ctx, "agent-iso", "task-1", "")
 	if err != nil {
 		t.Fatalf("EnsureSession isolated default: %v", err)
 	}

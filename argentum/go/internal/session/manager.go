@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -44,7 +45,6 @@ type AgentContext struct {
 	BrowserContextID string    `json:"browser_context_id,omitempty"`
 	Isolated         bool      `json:"isolated"`
 	Proxy            string    `json:"proxy,omitempty"`
-	StealthProfile   string    `json:"stealth_profile,omitempty"`
 	CreatedAt        time.Time `json:"created_at"`
 }
 
@@ -142,13 +142,13 @@ func sessionMapKey(agentID, sessionKey string) string {
 }
 
 // EnsureSession creates or returns an AgentContext for agentID and a TaskSession for sessionKey.
-func (m *Manager) EnsureSession(ctx context.Context, agentID, sessionKey, proxy, stealthProfile string) (*AgentContext, *TaskSession, error) {
-	return m.EnsureSessionWithIsolation(ctx, agentID, sessionKey, proxy, stealthProfile, nil)
+func (m *Manager) EnsureSession(ctx context.Context, agentID, sessionKey, proxy string) (*AgentContext, *TaskSession, error) {
+	return m.EnsureSessionWithIsolation(ctx, agentID, sessionKey, proxy, nil)
 }
 
 // EnsureSessionWithIsolation creates or returns an AgentContext (optionally overriding isolation)
 // and a TaskSession for sessionKey.
-func (m *Manager) EnsureSessionWithIsolation(ctx context.Context, agentID, sessionKey, proxy, stealthProfile string, isolated *bool) (*AgentContext, *TaskSession, error) {
+func (m *Manager) EnsureSessionWithIsolation(ctx context.Context, agentID, sessionKey, proxy string, isolated *bool) (*AgentContext, *TaskSession, error) {
 	if agentID == "" {
 		agentID = "default"
 	}
@@ -163,6 +163,18 @@ func (m *Manager) EnsureSessionWithIsolation(ctx context.Context, agentID, sessi
 	if !sessExists && len(m.sessions) >= m.quotas.MaxSessions {
 		m.mu.Unlock()
 		return nil, nil, fmt.Errorf("%w: max sessions (%d) reached", ErrQuotaExceeded, m.quotas.MaxSessions)
+	}
+	if proxy != "" {
+		var err error
+		if agentExists && ac.Proxy != proxy {
+			err = fmt.Errorf("agent %q already has a browser context, so its proxy cannot change; use another agent_id, or close its session first", agentID)
+		} else if isolated != nil && !*isolated {
+			err = errors.New("a proxy needs isolated: true")
+		}
+		if err != nil {
+			m.mu.Unlock()
+			return nil, nil, err
+		}
 	}
 	wantIsolated := true
 	if !agentExists {
@@ -206,7 +218,6 @@ func (m *Manager) EnsureSessionWithIsolation(ctx context.Context, agentID, sessi
 			BrowserContextID: bcID,
 			Isolated:         wantIsolated,
 			Proxy:            proxy,
-			StealthProfile:   stealthProfile,
 			CreatedAt:        time.Now().UTC(),
 		}
 		var redundantBC string
@@ -275,7 +286,7 @@ func (m *Manager) CreateTabWithIsolation(ctx context.Context, agentID, sessionKe
 	if sessionKey == "" {
 		sessionKey = "default"
 	}
-	ac, ts, err := m.EnsureSessionWithIsolation(ctx, agentID, sessionKey, "", "", isolated)
+	ac, ts, err := m.EnsureSessionWithIsolation(ctx, agentID, sessionKey, "", isolated)
 	if err != nil {
 		return nil, err
 	}
@@ -476,7 +487,7 @@ func (m *Manager) WithTabLock(tabID, agentID string, isAdmin bool, fn func(*Tab)
 	return fn(tab)
 }
 
-// ListTabs returns all tabs visible to agentID (or all if isAdmin).
+// ListTabs returns all tabs visible to agentID (or all if isAdmin), oldest first.
 func (m *Manager) ListTabs(agentID, sessionKey string, isAdmin bool) []Tab {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -505,6 +516,7 @@ func (m *Manager) ListTabs(agentID, sessionKey string, isAdmin bool) []Tab {
 			CreatedAt:        tb.CreatedAt,
 		})
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out
 }
 
@@ -630,7 +642,7 @@ func (m *Manager) TransferTab(ctx context.Context, tabID, fromAgent, toAgent, to
 			return nil, err
 		}
 	}
-	ac, ts, err := m.EnsureSession(ctx, toAgent, toSessionKey, "", "")
+	ac, ts, err := m.EnsureSession(ctx, toAgent, toSessionKey, "")
 	if err != nil {
 		return nil, err
 	}
@@ -762,7 +774,7 @@ func (m *Manager) ExportState(ctx context.Context, agentID string) (ExportedStat
 
 // ImportState imports cookies (and optional localStorage on the first active tab) into agentID's BrowserContext.
 func (m *Manager) ImportState(ctx context.Context, agentID string, state ExportedState) error {
-	ac, _, err := m.EnsureSession(ctx, agentID, "default", "", "")
+	ac, _, err := m.EnsureSession(ctx, agentID, "default", "")
 	if err != nil {
 		return err
 	}

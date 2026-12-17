@@ -39,7 +39,7 @@ type ServerConfig struct {
 	DOMMirrorDir      string
 	Quotas            session.Quotas
 	DefaultAgentID    string
-	DefaultStealthOn  bool
+	Spoofed           bool // The browser runs with an ARGENTUM_CONFIG.
 	IsolatedByDefault bool
 }
 

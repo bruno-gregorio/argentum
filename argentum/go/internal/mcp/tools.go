@@ -108,6 +108,7 @@ func (s *Server) checkStreamAccess(ms *mcpSession, streamID string) error {
 	return err
 }
 
+// resolveTab returns the tab named by tab_id, or the newest one of the session or else of the agent.
 func (s *Server) resolveTab(ctx context.Context, ms *mcpSession, args map[string]any) (*session.Tab, error) {
 	tabID := argStr(args, "tab_id")
 	if tabID != "" {
@@ -115,11 +116,11 @@ func (s *Server) resolveTab(ctx context.Context, ms *mcpSession, args map[string
 	}
 	tabs := s.sessions.ListTabs(ms.AgentID, ms.SessionKey, ms.IsAdmin)
 	if len(tabs) > 0 {
-		return s.sessions.GetTabForAgent(tabs[0].ID, ms.AgentID, ms.IsAdmin)
+		return s.sessions.GetTabForAgent(tabs[len(tabs)-1].ID, ms.AgentID, ms.IsAdmin)
 	}
 	tabs = s.sessions.ListTabs(ms.AgentID, "", ms.IsAdmin)
 	if len(tabs) > 0 {
-		return s.sessions.GetTabForAgent(tabs[0].ID, ms.AgentID, ms.IsAdmin)
+		return s.sessions.GetTabForAgent(tabs[len(tabs)-1].ID, ms.AgentID, ms.IsAdmin)
 	}
 	return s.sessions.CreateTab(ctx, ms.AgentID, ms.SessionKey, "about:blank")
 }
@@ -256,9 +257,22 @@ func (s *Server) resolveElementBox(ctx context.Context, tab *session.Tab, ref, s
 	default:
 		return boxBounds{}, node, errors.New("either ref or selector is required")
 	}
-	quad, err := s.nodeQuad(ctx, tab, node)
+	box, err := s.nodeBox(ctx, tab, node)
 	if err != nil {
 		return boxBounds{}, node, err
+	}
+	vpW, vpH := s.tabViewport(ctx, tab)
+	box.CenterX, box.CenterY = box.X+box.Width/2, box.Y+box.Height/2
+	box.PctX, box.PctY = (box.CenterX/vpW)*100.0, (box.CenterY/vpH)*100.0
+	box.PctW, box.PctH = (box.Width/vpW)*100.0, (box.Height/vpH)*100.0
+	return box, node, nil
+}
+
+// nodeBox returns the position and size of a node in page coordinates, without the other fields.
+func (s *Server) nodeBox(ctx context.Context, tab *session.Tab, node nodeRef) (boxBounds, error) {
+	quad, err := s.nodeQuad(ctx, tab, node)
+	if err != nil {
+		return boxBounds{}, err
 	}
 
 	minX, maxX := quad[0], quad[0]
@@ -277,23 +291,7 @@ func (s *Server) resolveElementBox(ctx context.Context, tab *session.Tab, ref, s
 			maxY = quad[i+1]
 		}
 	}
-	w := maxX - minX
-	h := maxY - minY
-	cx := minX + w/2
-	cy := minY + h/2
-	vpW, vpH := s.tabViewport(ctx, tab)
-	return boxBounds{
-		X:       minX,
-		Y:       minY,
-		Width:   w,
-		Height:  h,
-		CenterX: cx,
-		CenterY: cy,
-		PctX:    (cx / vpW) * 100.0,
-		PctY:    (cy / vpH) * 100.0,
-		PctW:    (w / vpW) * 100.0,
-		PctH:    (h / vpH) * 100.0,
-	}, node, nil
+	return boxBounds{X: minX, Y: minY, Width: maxX - minX, Height: maxY - minY}, nil
 }
 
 func (s *Server) resolveTargetPoint(ctx context.Context, tab *session.Tab, args map[string]any) (float64, float64, error) {
@@ -337,12 +335,11 @@ func (s *Server) registerSessionAndTabTools() {
 	s.addTool("session_create", "Create or attach an AgentContext + Chromium Tab Group for an agent/task.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"agent_id":        map[string]any{"type": "string"},
-			"session_key":     map[string]any{"type": "string"},
-			"stealth_profile": map[string]any{"type": "string"},
-			"proxy":           map[string]any{"type": "string"},
-			"state_json":      map[string]any{"type": "string"},
-			"isolated":        map[string]any{"type": "boolean"},
+			"agent_id":    map[string]any{"type": "string"},
+			"session_key": map[string]any{"type": "string"},
+			"proxy":       map[string]any{"type": "string"},
+			"state_json":  map[string]any{"type": "string"},
+			"isolated":    map[string]any{"type": "boolean"},
 		},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		agentID := argStr(args, "agent_id")
@@ -361,7 +358,7 @@ func (s *Server) registerSessionAndTabTools() {
 		if iso, ok := argBool(args, "isolated"); ok {
 			isoPtr = &iso
 		}
-		ac, ts, err := s.sessions.EnsureSessionWithIsolation(ctx, agentID, sessKey, argStr(args, "proxy"), argStr(args, "stealth_profile"), isoPtr)
+		ac, ts, err := s.sessions.EnsureSessionWithIsolation(ctx, agentID, sessKey, argStr(args, "proxy"), isoPtr)
 		if err != nil {
 			return ToolCallResult{}, err
 		}
@@ -769,7 +766,8 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		if s.browser == nil {
 			return jsonResult(map[string]any{"snapshot": "", "refs": 0}), nil
 		}
-		lines, refs, err := s.snapshot(ctx, tab)
+		boxes, _ := argBool(args, "include_boxes")
+		lines, refs, err := s.snapshot(ctx, tab, boxes)
 		if err != nil {
 			return ToolCallResult{}, err
 		}
@@ -1833,6 +1831,13 @@ func (s *Server) registerDialogAndTransferTools() {
 			if org := argStr(args, "origin"); org != "" {
 				params["origin"] = org
 			}
+			ac, _, err := s.sessions.EnsureSession(ctx, ms.AgentID, ms.SessionKey, "")
+			if err != nil {
+				return ToolCallResult{}, err
+			}
+			if ac.BrowserContextID != "" { // Otherwise the main profile, which belongs to another agent.
+				params["browserContextId"] = ac.BrowserContextID
+			}
 			if _, err := s.browser.Send(ctx, "", "Browser.setPermission", params); err != nil {
 				return ToolCallResult{}, err
 			}
@@ -2579,10 +2584,9 @@ func (s *Server) registerOptionalCapTools() {
 
 	// stealth
 	s.addTool("argentum_stealth_status", "Inspect active ARGENTUM_CONFIG stealth profile and ControlBridge connectivity.", nil, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
-		rawCfg := os.Getenv("ARGENTUM_CONFIG")
 		return jsonResult(map[string]any{
 			"control_bridge_available": s.ctrl != nil && s.ctrl.Available(),
-			"argentum_config_set":      rawCfg != "",
+			"argentum_config_set":      s.cfg.Spoofed,
 		}), nil
 	})
 }
