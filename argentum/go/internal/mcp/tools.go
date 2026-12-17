@@ -1473,7 +1473,7 @@ func (s *Server) registerInputTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "executed_steps": len(steps), "held_keys": s.input.HeldKeys(tab.ID)}), nil
 	})
 
-	s.addTool("mouse_move_relative", "Move the mouse by a distance while the page has locked the pointer, as in 3D games.", map[string]any{
+	s.addTool("mouse_move_relative", "Move the mouse by a distance while the page or an iframe has locked the pointer, as in 3D games. Fails if none has.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "dx": map[string]any{"type": "number"}, "dy": map[string]any{"type": "number"}, "steps": map[string]any{"type": "integer"}, "duration_ms": map[string]any{"type": "integer"}},
 		"required":   []string{"dx", "dy"},
