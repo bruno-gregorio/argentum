@@ -170,58 +170,32 @@ func (s *Server) evalIsolated(ctx context.Context, tab *session.Tab, expr string
 	if s.browser == nil {
 		return json.RawMessage(`null`), nil
 	}
-	// Resolve top frameId for Page.createIsolatedWorld.
-	frameID := tab.TargetID
-	if ftRaw, err := s.browser.Send(ctx, tab.SessionID, "Page.getFrameTree", nil); err == nil {
-		var ft struct {
-			FrameTree struct {
-				Frame struct {
-					ID string `json:"id"`
-				} `json:"frame"`
-			} `json:"frameTree"`
-		}
-		if json.Unmarshal(ftRaw, &ft) == nil && ft.FrameTree.Frame.ID != "" {
-			frameID = ft.FrameTree.Frame.ID
-		}
+	return s.evalIsolatedAwait(ctx, tab, expr)
+}
+
+// evalIsolatedAwait is evalIsolated for expressions that may return a promise or throw, which the
+// control bridge reports as {} and null.
+func (s *Server) evalIsolatedAwait(ctx context.Context, tab *session.Tab, expr string) (json.RawMessage, error) {
+	main := pageFrame{id: tab.TargetID, session: tab.SessionID}
+	var tree struct {
+		FrameTree struct {
+			Frame struct {
+				ID string `json:"id"`
+			} `json:"frame"`
+		} `json:"frameTree"`
 	}
-	params := map[string]any{
-		"expression":    expr,
-		"awaitPromise":  true,
-		"returnByValue": true,
+	if err := s.sendFrame(ctx, tab.SessionID, "Page.getFrameTree", nil, &tree); err == nil && tree.FrameTree.Frame.ID != "" {
+		main.id = tree.FrameTree.Frame.ID
 	}
-	if rawW, err := s.browser.Send(ctx, tab.SessionID, "Page.createIsolatedWorld", map[string]any{
-		"frameId":             frameID,
-		"worldName":           "argentum_isolated",
-		"grantUniveralAccess": true,
-	}); err == nil {
-		var wRes struct {
-			ExecutionContextID int `json:"executionContextId"`
-		}
-		if json.Unmarshal(rawW, &wRes) == nil && wRes.ExecutionContextID > 0 {
-			params["contextId"] = wRes.ExecutionContextID
-		}
-	}
-	raw, err := s.browser.Send(ctx, tab.SessionID, "Runtime.evaluate", params)
+	world, err := s.frameWorld(ctx, main)
 	if err != nil {
 		return nil, err
 	}
-	var evalRes struct {
-		Result struct {
-			Value json.RawMessage `json:"value"`
-		} `json:"result"`
-		ExceptionDetails any `json:"exceptionDetails"`
-	}
-	if err := json.Unmarshal(raw, &evalRes); err != nil {
-		return nil, err
-	}
-	if evalRes.ExceptionDetails != nil {
-		b, _ := json.Marshal(evalRes.ExceptionDetails)
-		return nil, fmt.Errorf("js exception: %s", string(b))
-	}
-	if len(evalRes.Result.Value) == 0 {
+	raw, err := s.evaluate(ctx, tab.SessionID, map[string]any{"expression": expr, "contextId": world})
+	if err == nil && len(raw) == 0 {
 		return json.RawMessage(`null`), nil
 	}
-	return evalRes.Result.Value, nil
+	return raw, err
 }
 
 type boxBounds struct {
@@ -937,7 +911,11 @@ func (s *Server) registerNavigationAndInspectionTools() {
 			}
 			val = r.Result.Value
 		} else {
-			val, err = s.evalIsolated(ctx, tab, expr)
+			if s.browser != nil {
+				val, err = s.evalIsolatedAwait(ctx, tab, expr)
+			} else {
+				val, err = s.evalIsolated(ctx, tab, expr)
+			}
 			if err != nil {
 				return ToolCallResult{}, err
 			}
