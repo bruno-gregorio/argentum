@@ -237,7 +237,7 @@ func (s *Server) MediaManager() *media.Manager {
 // Handler returns an http.Handler serving /mcp, /healthz, and passive /streams/... endpoints.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/mcp", s.handleMCPHTTP)
+	mux.HandleFunc("/mcp", rejectPages(s.handleMCPHTTP))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		v, a := s.media.Counts(r.Context())
@@ -249,7 +249,7 @@ func (s *Server) Handler() http.Handler {
 			"audio_capturers": a,
 		})
 	})
-	mux.HandleFunc("/open", s.handleOpen)
+	mux.HandleFunc("/open", rejectPages(s.handleOpen))
 	s.media.RegisterRoutes(mux)
 	return rejectOtherWebsites(mux)
 }

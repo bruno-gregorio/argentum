@@ -194,6 +194,10 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 	_ = os.MkdirAll(discoveryDir, 0o755)
 	chromeArgs = withHeadlessScreen(withHeadlessFallback(chromeArgs, spec.Env, discoveryDir, os.Stderr))
 
+	if ln != nil {
+		chromeArgs = withBlockedMCPPort(chromeArgs, boundPort)
+	}
+
 	hasDebugPort := hasArgPrefix(chromeArgs, "--remote-debugging-port")
 	hasDebugPipe := hasArgPrefix(chromeArgs, "--remote-debugging-pipe")
 

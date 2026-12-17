@@ -28,6 +28,18 @@ func rejectOtherWebsites(next http.Handler) http.Handler {
 	})
 }
 
+// rejectPages blocks requests from any web page, including ones served from this machine. Browsers
+// add these headers themselves and pages cannot remove them; native clients do not send them.
+func rejectPages(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
+			http.Error(w, "web pages cannot control Argentum", http.StatusForbidden)
+			return
+		}
+		next(w, r)
+	}
+}
+
 func isLoopbackHost(hostport string) bool {
 	host := hostport
 	if h, _, err := net.SplitHostPort(hostport); err == nil {
