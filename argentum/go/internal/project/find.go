@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-var extensions = []string{".json", ".yaml", ".yml"}
+var fileTypes = []string{".json", ".yaml", ".yml"}
 
 // Dir holds the browser data, in one folder per project name. Projects with the same name share it.
 func Dir() (string, error) {
@@ -29,7 +29,7 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	if st, err := os.Stat(path); err == nil && st.IsDir() {
-		file, err := fileIn(path)
+		file, err := fileIn(path, "argentum")
 		if err != nil {
 			return nil, err
 		}
@@ -65,7 +65,7 @@ func Discover(dir string) (*Config, error) {
 		}
 	}
 	for _, d := range dirs {
-		file, err := fileIn(d)
+		file, err := fileIn(d, "argentum")
 		if err != nil {
 			return nil, err
 		}
@@ -89,10 +89,11 @@ func Discover(dir string) (*Config, error) {
 	return nil, nil
 }
 
-func fileIn(dir string) (string, error) {
+// fileIn returns the file called name in dir, whichever its type, or "" if there is none.
+func fileIn(dir, name string) (string, error) {
 	var found []string
-	for _, ext := range extensions {
-		file := filepath.Join(dir, "argentum"+ext)
+	for _, ext := range fileTypes {
+		file := filepath.Join(dir, name+ext)
 		if st, err := os.Stat(file); err == nil && !st.IsDir() {
 			found = append(found, file)
 		}
