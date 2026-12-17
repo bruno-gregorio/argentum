@@ -1,0 +1,44 @@
+# AGENTS.md
+
+Agent instructions for Argentum, a downstream fork of [`ungoogled-chromium`](https://github.com/ungoogled-software/ungoogled-chromium).
+
+## Rebase-First Rules
+
+- Never commit, merge, or cherry-pick directly onto `master` or `main` (and never bypass `.githooks/` with `--no-verify`). `master` strictly mirrors upstream `ungoogled-chromium`.
+- `main` holds strictly one squashed commit per registered feature branch above `master`, regenerated exclusively via `uv run ./scripts/rebuild_main_squash.py --restack`; develop on the owning feature branch and enable tracked hooks via `uv run ./scripts/install_git_hooks.py` (blocks direct `main`/`master` commits, cross-branch merge conflicts, and Chromium patch conflicts).
+- Keep diffs minimal and additive; prefer new files over editing upstream-owned files.
+- Do not edit upstream-owned files (`docs/*.md`, `.github/`, `CODEOWNERS`, `LICENSE`, `utils/`, `devutils/`, `patches/core/`, `patches/extra/`, `patches/upstream-fixes/`) unless explicitly requested.
+- Only `README.md` and `SUPPORT.md` intentionally override upstream root files.
+- Place Argentum docs in `docs/argentum/` and layer future patches/config additively after upstream patches.
+- Keep feature-branch commits small, atomic, and separated by concern, and register new squashable branches in `docs/argentum/rebasing.md`.
+
+## Base Version
+
+- [`chromium_version.txt`](chromium_version.txt) — Target Chromium version.
+- [`revision.txt`](revision.txt) — Upstream `ungoogled-chromium` revision.
+
+## Architecture & Ownership
+
+Query [docs/argentum/architecture.md](docs/argentum/architecture.md) for the full file-ownership boundary between Argentum and upstream paths and the inherited pipeline reference.
+
+## Upstream Rebasing
+
+Query [docs/argentum/rebasing.md](docs/argentum/rebasing.md) for the `master`/`main` branching model, registered squashable feature branches, syncing with upstream `ungoogled-chromium`, and resolving rebase conflicts.
+
+## Validation & Contributing
+
+Query [docs/argentum/contributing.md](docs/argentum/contributing.md) for local validation commands (`validate_config.py`, `check_all_code.sh`, `validate_patches.py`) and PR/branch conventions.
+
+## Branding
+
+Query [docs/argentum/branding.md](docs/argentum/branding.md) for logo assets (`assets/branding/`), palette, and `scripts/apply_branding.py`.
+
+## Documentation Rules
+
+- Update the docs in the same change as the behavior they describe, on the same feature branch: the owning file in `docs/argentum/`, and `README.md` for anything users would look for there. A change is not done while a doc still describes the old behavior.
+- Treat what the MCP server tells agents (server instructions, tool and parameter descriptions) as documentation: describe every parameter, and state only what the code does.
+- Document what a feature does and how to use it. Only give reasons that the maintainer stated.
+
+## Markdown & Skill Authoring
+
+Query [.agents/skills/skills-framework/SKILL.md](.agents/skills/skills-framework/SKILL.md) for the entity model and directives governing markdown files in this repository.
