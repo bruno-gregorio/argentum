@@ -1,0 +1,452 @@
+--- /dev/null
++++ b/components/argentum/BUILD.gn
+@@ -0,0 +1,14 @@
++# Copyright 2026 The Argentum Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++component("mask_config") {
++  sources = [
++    "mask_config.cc",
++    "mask_config.h",
++  ]
++
++  defines = [ "IS_ARGENTUM_MASK_CONFIG_IMPL" ]
++
++  deps = [ "//base" ]
++}
+--- /dev/null
++++ b/components/argentum/mask_config.h
+@@ -0,0 +1,137 @@
++// Copyright 2026 The Argentum Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef COMPONENTS_ARGENTUM_MASK_CONFIG_H_
++#define COMPONENTS_ARGENTUM_MASK_CONFIG_H_
++
++#include <cstdint>
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/component_export.h"
++
++namespace argentum {
++
++struct BrandVersion {
++  std::string brand;
++  std::string version;
++};
++
++struct NavigatorConfig {
++  std::string user_agent;
++  std::string platform;
++  std::string language;
++  std::vector<std::string> languages;
++  std::optional<int> hardware_concurrency;
++  std::optional<double> device_memory;
++  std::optional<int> max_touch_points;
++};
++
++struct ClientHintsConfig {
++  std::vector<BrandVersion> brands;
++  std::string full_version;
++  std::string platform;
++  std::optional<std::string> platform_version;
++  std::string architecture;
++  std::string bitness;
++  std::optional<std::string> model;
++  std::optional<bool> mobile;
++};
++
++struct ScreenConfig {
++  std::optional<int> width;
++  std::optional<int> height;
++  std::optional<int> avail_width;
++  std::optional<int> avail_height;
++  std::optional<int> color_depth;
++  std::optional<double> device_pixel_ratio;
++};
++
++struct WebGLConfig {
++  std::string vendor;
++  std::string renderer;
++  std::optional<int> max_texture_size;
++  std::optional<int> max_vertex_attribs;
++};
++
++struct WebGPUConfig {
++  std::string vendor;
++  std::string architecture;
++  std::string description;
++};
++
++struct AudioConfig {
++  std::optional<int> sample_rate;
++  std::optional<double> output_latency;
++  std::optional<int> max_channel_count;
++  std::optional<int64_t> seed;
++};
++
++struct CanvasConfig {
++  std::optional<int64_t> seed;
++};
++
++struct FontsConfig {
++  std::string os;
++  std::vector<std::string> allowlist;
++};
++
++struct MediaDeviceConfig {
++  std::string kind;
++  std::string label;
++  std::string device_id;
++  std::string group_id;
++};
++
++struct VoiceConfig {
++  std::string name;
++  std::string lang;
++  bool local_service = true;
++  bool is_default = false;
++};
++
++struct GeolocationConfig {
++  std::optional<double> latitude;
++  std::optional<double> longitude;
++  std::optional<double> accuracy;
++};
++
++struct WebRTCConfig {
++  std::string ipv4;
++  std::string ipv6;
++};
++
++struct COMPONENT_EXPORT(ARGENTUM_MASK_CONFIG) MaskConfig {
++  MaskConfig();
++  MaskConfig(const MaskConfig&);
++  MaskConfig& operator=(const MaskConfig&);
++  MaskConfig(MaskConfig&&);
++  MaskConfig& operator=(MaskConfig&&);
++  ~MaskConfig();
++
++  bool enabled = false;
++  std::optional<int64_t> seed;
++  NavigatorConfig navigator;
++  ClientHintsConfig client_hints;
++  ScreenConfig screen;
++  WebGLConfig webgl;
++  WebGPUConfig webgpu;
++  AudioConfig audio;
++  CanvasConfig canvas;
++  FontsConfig fonts;
++  std::vector<MediaDeviceConfig> media_devices;
++  std::vector<VoiceConfig> voices;
++  std::string timezone;
++  std::string locale;
++  GeolocationConfig geolocation;
++  WebRTCConfig webrtc;
++};
++
++COMPONENT_EXPORT(ARGENTUM_MASK_CONFIG) void InitializeMaskConfigEnvironment();
++COMPONENT_EXPORT(ARGENTUM_MASK_CONFIG) const MaskConfig& GetMaskConfig();
++
++}  // namespace argentum
++
++#endif  // COMPONENTS_ARGENTUM_MASK_CONFIG_H_
+--- /dev/null
++++ b/components/argentum/mask_config.cc
+@@ -0,0 +1,256 @@
++// Copyright 2026 The Argentum Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/argentum/mask_config.h"
++
++#include <memory>
++#include <string>
++#include <string_view>
++
++#include "base/environment.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/json/json_reader.h"
++#include "base/no_destructor.h"
++#include "base/strings/string_util.h"
++#include "base/values.h"
++
++namespace argentum {
++
++MaskConfig::MaskConfig() = default;
++MaskConfig::MaskConfig(const MaskConfig&) = default;
++MaskConfig& MaskConfig::operator=(const MaskConfig&) = default;
++MaskConfig::MaskConfig(MaskConfig&&) = default;
++MaskConfig& MaskConfig::operator=(MaskConfig&&) = default;
++MaskConfig::~MaskConfig() = default;
++
++namespace {
++
++constexpr char kMaskConfigEnvVar[] = "ARGENTUM_CONFIG";
++
++std::optional<int64_t> ReadInt64(const base::DictValue& dict,
++                                 std::string_view key) {
++  if (std::optional<double> d = dict.FindDouble(key)) {
++    return static_cast<int64_t>(*d);
++  }
++  return std::nullopt;
++}
++
++void ReadStringIfPresent(const base::DictValue& dict,
++                         std::string_view key,
++                         std::string* out) {
++  if (const std::string* val = dict.FindString(key)) {
++    *out = *val;
++  }
++}
++
++void ReadOptionalStringIfPresent(const base::DictValue& dict,
++                                 std::string_view key,
++                                 std::optional<std::string>* out) {
++  if (const std::string* val = dict.FindString(key)) {
++    *out = *val;
++  }
++}
++
++MaskConfig ParseMaskConfigFromEnv() {
++  MaskConfig cfg;
++  std::unique_ptr<base::Environment> env = base::Environment::Create();
++  std::optional<std::string> raw_env = env->GetVar(kMaskConfigEnvVar);
++  if (!raw_env.has_value() || raw_env->empty()) {
++    return cfg;
++  }
++
++  std::string trimmed;
++  base::TrimWhitespaceASCII(*raw_env, base::TRIM_ALL, &trimmed);
++  if (trimmed.empty() || trimmed.front() != '{') {
++    return cfg;
++  }
++
++  std::optional<base::DictValue> root =
++      base::JSONReader::ReadDict(trimmed, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
++  if (!root.has_value()) {
++    return cfg;
++  }
++
++  cfg.enabled = true;
++  cfg.seed = ReadInt64(*root, "seed");
++
++  if (const base::DictValue* nav = root->FindDict("navigator")) {
++    ReadStringIfPresent(*nav, "userAgent", &cfg.navigator.user_agent);
++    ReadStringIfPresent(*nav, "platform", &cfg.navigator.platform);
++    ReadStringIfPresent(*nav, "language", &cfg.navigator.language);
++    if (const base::ListValue* langs = nav->FindList("languages")) {
++      for (const base::Value& item : *langs) {
++        if (item.is_string() && !item.GetString().empty()) {
++          cfg.navigator.languages.push_back(item.GetString());
++        }
++      }
++    }
++    if (cfg.navigator.languages.empty() && !cfg.navigator.language.empty()) {
++      cfg.navigator.languages.push_back(cfg.navigator.language);
++    } else if (cfg.navigator.language.empty() &&
++               !cfg.navigator.languages.empty()) {
++      cfg.navigator.language = cfg.navigator.languages.front();
++    }
++    cfg.navigator.hardware_concurrency = nav->FindInt("hardwareConcurrency");
++    cfg.navigator.device_memory = nav->FindDouble("deviceMemory");
++    cfg.navigator.max_touch_points = nav->FindInt("maxTouchPoints");
++  }
++
++  if (const base::DictValue* ch = root->FindDict("clientHints")) {
++    if (const base::ListValue* brands = ch->FindList("brands")) {
++      for (const base::Value& item : *brands) {
++        const base::DictValue* b = item.GetIfDict();
++        if (!b) {
++          continue;
++        }
++        BrandVersion bv;
++        ReadStringIfPresent(*b, "brand", &bv.brand);
++        ReadStringIfPresent(*b, "version", &bv.version);
++        if (!bv.brand.empty()) {
++          cfg.client_hints.brands.push_back(std::move(bv));
++        }
++      }
++    }
++    ReadStringIfPresent(*ch, "fullVersion", &cfg.client_hints.full_version);
++    ReadStringIfPresent(*ch, "platform", &cfg.client_hints.platform);
++    ReadOptionalStringIfPresent(*ch, "platformVersion",
++                                &cfg.client_hints.platform_version);
++    ReadStringIfPresent(*ch, "architecture", &cfg.client_hints.architecture);
++    ReadStringIfPresent(*ch, "bitness", &cfg.client_hints.bitness);
++    ReadOptionalStringIfPresent(*ch, "model", &cfg.client_hints.model);
++    cfg.client_hints.mobile = ch->FindBool("mobile");
++  }
++
++  if (const base::DictValue* scr = root->FindDict("screen")) {
++    cfg.screen.width = scr->FindInt("width");
++    cfg.screen.height = scr->FindInt("height");
++    cfg.screen.avail_width = scr->FindInt("availWidth");
++    cfg.screen.avail_height = scr->FindInt("availHeight");
++    cfg.screen.color_depth = scr->FindInt("colorDepth");
++    cfg.screen.device_pixel_ratio = scr->FindDouble("devicePixelRatio");
++  }
++
++  if (const base::DictValue* wgl = root->FindDict("webgl")) {
++    ReadStringIfPresent(*wgl, "vendor", &cfg.webgl.vendor);
++    ReadStringIfPresent(*wgl, "renderer", &cfg.webgl.renderer);
++    cfg.webgl.max_texture_size = wgl->FindInt("maxTextureSize");
++    cfg.webgl.max_vertex_attribs = wgl->FindInt("maxVertexAttribs");
++  }
++
++  if (const base::DictValue* wgpu = root->FindDict("webgpu")) {
++    ReadStringIfPresent(*wgpu, "vendor", &cfg.webgpu.vendor);
++    ReadStringIfPresent(*wgpu, "architecture", &cfg.webgpu.architecture);
++    ReadStringIfPresent(*wgpu, "description", &cfg.webgpu.description);
++  }
++
++  if (const base::DictValue* aud = root->FindDict("audio")) {
++    cfg.audio.sample_rate = aud->FindInt("sampleRate");
++    cfg.audio.output_latency = aud->FindDouble("outputLatency");
++    cfg.audio.max_channel_count = aud->FindInt("maxChannelCount");
++    cfg.audio.seed = ReadInt64(*aud, "seed");
++  }
++
++  if (const base::DictValue* cvs = root->FindDict("canvas")) {
++    cfg.canvas.seed = ReadInt64(*cvs, "seed");
++  }
++
++  if (const base::DictValue* fnt = root->FindDict("fonts")) {
++    ReadStringIfPresent(*fnt, "os", &cfg.fonts.os);
++    if (const base::ListValue* list = fnt->FindList("allowlist")) {
++      for (const base::Value& item : *list) {
++        if (item.is_string() && !item.GetString().empty()) {
++          cfg.fonts.allowlist.push_back(item.GetString());
++        }
++      }
++    }
++  }
++
++  if (const base::ListValue* devs = root->FindList("mediaDevices")) {
++    for (const base::Value& item : *devs) {
++      const base::DictValue* d = item.GetIfDict();
++      if (!d) {
++        continue;
++      }
++      MediaDeviceConfig md;
++      ReadStringIfPresent(*d, "kind", &md.kind);
++      ReadStringIfPresent(*d, "label", &md.label);
++      ReadStringIfPresent(*d, "deviceId", &md.device_id);
++      ReadStringIfPresent(*d, "groupId", &md.group_id);
++      cfg.media_devices.push_back(std::move(md));
++    }
++  }
++
++  if (const base::ListValue* voices = root->FindList("voices")) {
++    for (const base::Value& item : *voices) {
++      const base::DictValue* v = item.GetIfDict();
++      if (!v) {
++        continue;
++      }
++      VoiceConfig vc;
++      ReadStringIfPresent(*v, "name", &vc.name);
++      ReadStringIfPresent(*v, "lang", &vc.lang);
++      if (std::optional<bool> ls = v->FindBool("localService")) {
++        vc.local_service = *ls;
++      }
++      if (std::optional<bool> def = v->FindBool("default")) {
++        vc.is_default = *def;
++      }
++      cfg.voices.push_back(std::move(vc));
++    }
++  }
++
++  ReadStringIfPresent(*root, "timezone", &cfg.timezone);
++  ReadStringIfPresent(*root, "locale", &cfg.locale);
++
++  if (const base::DictValue* geo = root->FindDict("geolocation")) {
++    cfg.geolocation.latitude = geo->FindDouble("latitude");
++    cfg.geolocation.longitude = geo->FindDouble("longitude");
++    cfg.geolocation.accuracy = geo->FindDouble("accuracy");
++  }
++
++  if (const base::DictValue* rtc = root->FindDict("webrtc")) {
++    ReadStringIfPresent(*rtc, "ipv4", &cfg.webrtc.ipv4);
++    ReadStringIfPresent(*rtc, "ipv6", &cfg.webrtc.ipv6);
++  }
++
++  return cfg;
++}
++
++}  // namespace
++
++void InitializeMaskConfigEnvironment() {
++  std::unique_ptr<base::Environment> env = base::Environment::Create();
++  std::optional<std::string> raw_env = env->GetVar(kMaskConfigEnvVar);
++  if (!raw_env.has_value() || raw_env->empty()) {
++    return;
++  }
++
++  std::string trimmed;
++  base::TrimWhitespaceASCII(*raw_env, base::TRIM_ALL, &trimmed);
++  if (trimmed.empty() || trimmed.front() == '{') {
++    return;
++  }
++
++  std::string content;
++  if (!base::ReadFileToString(base::FilePath::FromUTF8Unsafe(trimmed),
++                              &content)) {
++    return;
++  }
++
++  std::string trimmed_content;
++  base::TrimWhitespaceASCII(content, base::TRIM_ALL, &trimmed_content);
++  if (trimmed_content.empty() || trimmed_content.front() != '{') {
++    return;
++  }
++
++  env->SetVar(kMaskConfigEnvVar, trimmed_content);
++}
++
++const MaskConfig& GetMaskConfig() {
++  static base::NoDestructor<MaskConfig> config(ParseMaskConfigFromEnv());
++  return *config;
++}
++
++}  // namespace argentum
+--- a/chrome/app/chrome_main.cc
++++ b/chrome/app/chrome_main.cc
+@@ -27,6 +27,7 @@
+ #include "chrome/common/buildflags.h"
+ #include "chrome/common/chrome_result_codes.h"
+ #include "chrome/common/chrome_switches.h"
++#include "components/argentum/mask_config.h"
+ #include "content/public/app/content_main.h"
+ #include "content/public/common/content_switches.h"
+ #include "partition_alloc/buildflags.h"
+@@ -169,6 +170,7 @@
+   // the state before any internal programmatic mutations.
+   if (!command_line->HasSwitch(switches::kProcessType)) {
+     GetInitialCommandLineStorage() = *command_line;
++    argentum::InitializeMaskConfigEnvironment();
+   }
+ 
+ #if BUILDFLAG(IS_WIN)
+--- a/chrome/BUILD.gn
++++ b/chrome/BUILD.gn
+@@ -319,6 +319,7 @@
+ 
+         # Needed to use the master_preferences functions
+         "//chrome/installer/util:with_no_strings",
++        "//components/argentum:mask_config",
+         "//content/public/app",
+       ]
+ 
+@@ -455,6 +456,7 @@
+       "//chrome/common/profiler",
+       "//chrome/install_static:install_static_util",
+       "//chrome/install_static:secondary_module",
++      "//components/argentum:mask_config",
+       "//components/crash/core/app",
+       "//components/memory_system",
+       "//components/policy:generated",

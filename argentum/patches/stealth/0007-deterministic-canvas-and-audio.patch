@@ -1,0 +1,305 @@
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -1869,6 +1869,7 @@
+     "//build:chromecast_buildflags",
+     "//cc",
+     "//cc/mojo_embedder",
++    "//components/argentum:mask_config",
+     "//components/input",
+     "//components/language_detection/content/common",
+     "//components/language_detection/content/common:common_blink",
+--- a/third_party/blink/renderer/platform/graphics/static_bitmap_image.h
++++ b/third_party/blink/renderer/platform/graphics/static_bitmap_image.h
+@@ -43,6 +43,11 @@
+         orientation_(orientation) {}
+ 
+   static void ShuffleSubchannelColorData(const void *addr, const SkImageInfo& info);
++  static void PerturbCanvasPixelsDeterministically(void* addr,
++                                                   const SkImageInfo& info,
++                                                   size_t row_bytes,
++                                                   int origin_x,
++                                                   int origin_y);
+ 
+   bool IsStaticBitmapImage() const override { return true; }
+ 
+--- a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
++++ b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
+@@ -4,9 +4,11 @@
+ 
+ #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
+ 
++#include "base/compiler_specific.h"
+ #include "base/rand_util.h"
+ #include "base/logging.h"
+ #include "base/numerics/checked_math.h"
++#include "components/argentum/mask_config.h"
+ #include "gpu/command_buffer/client/gles2_interface.h"
+ #include "third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.h"
+ #include "third_party/blink/renderer/platform/graphics/graphics_context.h"
+@@ -270,4 +272,73 @@
+ #undef writable_addr
+ #undef shuffleComponent
+ 
++void StaticBitmapImage::PerturbCanvasPixelsDeterministically(
++    void* addr,
++    const SkImageInfo& info,
++    size_t row_bytes,
++    int origin_x,
++    int origin_y) {
++  const auto& cfg = argentum::GetMaskConfig();
++  std::optional<int64_t> raw_seed = cfg.canvas.seed ? cfg.canvas.seed : cfg.seed;
++  if (!cfg.enabled || !raw_seed.has_value() || !addr || info.width() < 2 ||
++      info.height() < 2) {
++    return;
++  }
++
++  const SkColorType ct = info.colorType();
++  if (ct != kRGBA_8888_SkColorType && ct != kBGRA_8888_SkColorType) {
++    return;
++  }
++
++  auto splitmix64 = [](uint64_t x) -> uint64_t {
++    x += 0x9E3779B97F4A7C15ULL;
++    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
++    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
++    return x ^ (x >> 31);
++  };
++
++  const uint64_t base_seed =
++      static_cast<uint64_t>(*raw_seed) ^ 0x43414E5641535F31ULL;
++  const bool is_premul = (info.alphaType() == kPremul_SkAlphaType);
++  uint8_t* base_bytes = static_cast<uint8_t*>(addr);
++
++  for (int y = 0; y < info.height(); ++y) {
++    const uint64_t gy = static_cast<uint64_t>(static_cast<int64_t>(origin_y) + y);
++    uint8_t* row =
++        UNSAFE_TODO(base_bytes + static_cast<size_t>(y) * row_bytes);
++    for (int x = 0; x < info.width(); ++x) {
++      const uint64_t gx =
++          static_cast<uint64_t>(static_cast<int64_t>(origin_x) + x);
++      const uint64_t h = splitmix64(base_seed ^ (gx * 0x9E3779B97F4A7C15ULL) ^
++                                    (gy * 0xBF58476D1CE4E5B9ULL));
++      if ((h & 0x3FULL) != 0) {
++        continue;
++      }
++
++      uint8_t* p = UNSAFE_TODO(row + static_cast<size_t>(x) * 4);
++      const uint8_t alpha = UNSAFE_TODO(p[3]);
++      if (alpha == 0) {
++        continue;
++      }
++      const uint8_t max_val = is_premul ? alpha : 255;
++      if (max_val < 2) {
++        continue;
++      }
++
++      const size_t ch = static_cast<size_t>((h >> 6) % 3);
++      const size_t idx =
++          (ct == kRGBA_8888_SkColorType) ? ch : (ch == 0 ? 2 : (ch == 2 ? 0 : 1));
++      const bool add = ((h >> 8) & 1ULL) != 0;
++      uint8_t& val = UNSAFE_TODO(p[idx]);
++      if (add) {
++        val = (val < max_val) ? static_cast<uint8_t>(val + 1)
++                              : static_cast<uint8_t>(val - 1);
++      } else {
++        val = (val > 0) ? static_cast<uint8_t>(val - 1)
++                        : static_cast<uint8_t>(val + 1);
++      }
++    }
++  }
++}
++
+ }  // namespace blink
+--- a/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
++++ b/third_party/blink/renderer/platform/image-encoders/image_encoder.cc
+@@ -11,7 +11,10 @@
+ #include <basetsd.h>  // Included before jpeglib.h because of INT32 clash
+ #endif
+ #include <stdio.h>  // Needed by jpeglib.h
++#include <cstring>
+ 
++#include "base/compiler_specific.h"
++#include "components/argentum/mask_config.h"
+ #include "jpeglib.h"  // for JPEG_MAX_DIMENSION
+ #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+@@ -58,6 +61,22 @@
+     // shuffle subchannel color data within the pixmap
+     StaticBitmapImage::ShuffleSubchannelColorData(src.writable_addr(), src.info());
+   }
++  Vector<uint8_t> perturbed_bytes;
++  SkPixmap encode_src = src;
++  const auto& mask_cfg = argentum::GetMaskConfig();
++  if (mask_cfg.enabled &&
++      (mask_cfg.canvas.seed.has_value() || mask_cfg.seed.has_value()) &&
++      src.addr()) {
++    const size_t byte_size = src.computeByteSize();
++    if (byte_size > 0 && !SkImageInfo::ByteSizeOverflowed(byte_size)) {
++      perturbed_bytes.resize(static_cast<wtf_size_t>(byte_size));
++      UNSAFE_TODO(std::memcpy(perturbed_bytes.data(), src.addr(), byte_size));
++      encode_src = SkPixmap(src.info(), perturbed_bytes.data(), src.rowBytes());
++      StaticBitmapImage::PerturbCanvasPixelsDeterministically(
++          encode_src.writable_addr(), encode_src.info(), encode_src.rowBytes(),
++          0, 0);
++    }
++  }
+   switch (mime_type) {
+     case kMimeTypeJpeg: {
+       SkJpegEncoder::Options options;
+@@ -67,18 +86,18 @@
+       if (options.fQuality == 100) {
+         options.fDownsample = SkJpegEncoder::Downsample::k444;
+       }
+-      return Encode(dst, src, options);
++      return Encode(dst, encode_src, options);
+     }
+     case kMimeTypeWebp: {
+       SkWebpEncoder::Options options = ComputeWebpOptions(quality);
+       options.fHdrMetadata = hdr_metadata;
+-      return Encode(dst, src, options);
++      return Encode(dst, encode_src, options);
+     }
+     case kMimeTypePng: {
+       SkPngRustEncoder::Options options;
+       options.fCompressionLevel = SkPngRustEncoder::CompressionLevel::kLow;
+       options.fHdrMetadata = hdr_metadata;
+-      return Encode(dst, src, options);
++      return Encode(dst, encode_src, options);
+     }
+   }
+ }
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -1523,6 +1523,11 @@
+     if (read_pixels_successful && RuntimeEnabledFeatures::FingerprintingCanvasImageDataNoiseEnabled()) {
+       StaticBitmapImage::ShuffleSubchannelColorData(image_data_pixmap.addr(), image_data_pixmap.info());
+     }
++    if (read_pixels_successful) {
++      StaticBitmapImage::PerturbCanvasPixelsDeterministically(
++          image_data_pixmap.writable_addr(), image_data_pixmap.info(),
++          image_data_pixmap.rowBytes(), sx, sy);
++    }
+   }
+ 
+   return image_data;
+--- a/third_party/blink/renderer/modules/webaudio/BUILD.gn
++++ b/third_party/blink/renderer/modules/webaudio/BUILD.gn
+@@ -193,6 +193,7 @@
+     sources += [ "cpu/arm/oscillator_kernel_neon.cc" ]
+   }
+   deps = [
++    "//components/argentum:mask_config",
+     "//services/metrics/public/cpp:ukm_builders",
+     "//third_party/blink/renderer/modules/mediastream",
+     "//third_party/blink/renderer/modules/peerconnection",
+--- a/third_party/blink/renderer/modules/webaudio/audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/audio_context.cc
+@@ -14,6 +14,7 @@
+ #include "base/strings/to_string.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#include "components/argentum/mask_config.h"
+ #include "media/audio/audio_device_description.h"
+ #include "media/base/output_device_info.h"
+ #include "services/metrics/public/cpp/ukm_builders.h"
+@@ -464,6 +465,12 @@
+   std::optional<float> sample_rate;
+   if (context_options->hasSampleRate()) {
+     sample_rate = context_options->sampleRate();
++  } else {
++    const auto& mask_cfg = argentum::GetMaskConfig();
++    if (mask_cfg.enabled && mask_cfg.audio.sample_rate.has_value() &&
++        *mask_cfg.audio.sample_rate > 0) {
++      sample_rate = static_cast<float>(*mask_cfg.audio.sample_rate);
++    }
+   }
+ 
+   std::optional<uint32_t> render_quantum_frames = 128;
+@@ -1422,6 +1429,11 @@
+   DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
+   DCHECK(destinationNode());
+ 
++  const auto& mask_cfg = argentum::GetMaskConfig();
++  if (mask_cfg.enabled && mask_cfg.audio.output_latency.has_value()) {
++    return *mask_cfg.audio.output_latency;
++  }
++
+   DeferredTaskHandler::GraphAutoLocker locker(GetDeferredTaskHandler());
+ 
+   double factor = GetOutputLatencyQuantizingFactor();
+--- a/third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc
++++ b/third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/feature_list.h"
+ #include "base/metrics/histogram_macros.h"
++#include "components/argentum/mask_config.h"
+ #include "media/base/output_device_info.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/platform/modules/webrtc/webrtc_logging.h"
+@@ -211,6 +212,11 @@
+ }
+ 
+ uint32_t RealtimeAudioDestinationHandler::MaxChannelCount() const {
++  const auto& mask_cfg = argentum::GetMaskConfig();
++  if (mask_cfg.enabled && mask_cfg.audio.max_channel_count.has_value() &&
++      *mask_cfg.audio.max_channel_count > 0) {
++    return static_cast<uint32_t>(*mask_cfg.audio.max_channel_count);
++  }
+   // `platform_destination_` is null when its creation failed. The context is
+   // then rejected, but the inspector can still query it during teardown.
+   return platform_destination_ ? platform_destination_->MaxChannelCount() : 0;
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -30,6 +30,7 @@
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/numerics/safe_conversions.h"
++#include "components/argentum/mask_config.h"
+ #include "media/base/audio_glitch_info.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+@@ -38,6 +39,7 @@
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "third_party/blink/renderer/modules/webaudio/audio_buffer.h"
+ #include "third_party/blink/renderer/modules/webaudio/audio_listener.h"
+ #include "third_party/blink/renderer/modules/webaudio/deferred_task_handler.h"
+ #include "third_party/blink/renderer/modules/webaudio/offline_audio_completion_event.h"
+@@ -577,6 +579,35 @@
+   Member<AudioBuffer> rendered_buffer = pending_render_targets_.front();
+ 
+   CHECK(rendered_buffer);
++  const auto& mask_cfg = argentum::GetMaskConfig();
++  std::optional<int64_t> raw_seed =
++      mask_cfg.audio.seed ? mask_cfg.audio.seed : mask_cfg.seed;
++  if (mask_cfg.enabled && raw_seed.has_value()) {
++    auto splitmix64 = [](uint64_t x) -> uint64_t {
++      x += 0x9E3779B97F4A7C15ULL;
++      x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
++      x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
++      return x ^ (x >> 31);
++    };
++    const uint64_t base_seed =
++        static_cast<uint64_t>(*raw_seed) ^ 0x415544494F5F3155ULL;
++    for (unsigned c = 0; c < rendered_buffer->numberOfChannels(); ++c) {
++      NotShared<DOMFloat32Array> ch = rendered_buffer->getChannelData(c);
++      if (!ch) {
++        continue;
++      }
++      base::span<float> samples = ch->AsSpan();
++      for (size_t i = 0; i < samples.size(); i += 64) {
++        const uint64_t h = splitmix64(
++            base_seed ^ (static_cast<uint64_t>(c) * 0x9E3779B97F4A7C15ULL) ^
++            (static_cast<uint64_t>(i) * 0xBF58476D1CE4E5B9ULL));
++        const float sign = (h & 1ULL) ? 1.0f : -1.0f;
++        const float delta =
++            sign * (1.0e-6f + static_cast<float>((h >> 1) & 0xFFULL) * 1.0e-8f);
++        samples[i] += delta;
++      }
++    }
++  }
+   // Keep the target queued across `Resolve()` so synchronous thenable getters
+   // can enqueue more chunks without starting a duplicate render.
+   resolver->Resolve(rendered_buffer.Get());

@@ -1,0 +1,364 @@
+--- a/third_party/blink/renderer/modules/peerconnection/BUILD.gn
++++ b/third_party/blink/renderer/modules/peerconnection/BUILD.gn
+@@ -180,6 +180,7 @@
+   public_deps = [ "//third_party/webrtc_overrides:webrtc_component" ]
+   deps = [
+     "//build:chromecast_buildflags",
++    "//components/argentum:mask_config",
+     "//components/webrtc:net_address_utils",
+     "//components/webrtc:thread_wrapper",
+     "//crypto",
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_ice_candidate.h
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_ice_candidate.h
+@@ -63,6 +63,10 @@
+                                  ExceptionState&);
+   static RTCIceCandidate* Create(RTCIceCandidatePlatform*);
+ 
++  static String SanitizeWebRTCAddress(const String& address);
++  static String SanitizeWebRTCCandidate(const String& candidate);
++  static String SanitizeWebRTCSdp(const String& sdp);
++
+   explicit RTCIceCandidate(RTCIceCandidatePlatform*);
+ 
+   String candidate() const;
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_ice_candidate.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_ice_candidate.cc
+@@ -32,8 +32,13 @@
+ 
+ #include <cstdint>
+ #include <optional>
++#include <sstream>
++#include <string>
++#include <string_view>
+ #include <utility>
++#include <vector>
+ 
++#include "components/argentum/mask_config.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_value.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_object_builder.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_ice_candidate_init.h"
+@@ -52,6 +57,195 @@
+ 
+ namespace blink {
+ 
++namespace {
++
++bool ParseIPv4Octets(std::string_view tok, int out[4]) {
++  int idx = 0;
++  int val = 0;
++  int digits = 0;
++  for (char ch : tok) {
++    if (ch >= '0' && ch <= '9') {
++      val = val * 10 + (ch - '0');
++      if (val > 255) {
++        return false;
++      }
++      digits++;
++    } else if (ch == '.') {
++      if (digits == 0 || idx >= 3) {
++        return false;
++      }
++      out[idx++] = val;
++      val = 0;
++      digits = 0;
++    } else {
++      return false;
++    }
++  }
++  if (digits == 0 || idx != 3) {
++    return false;
++  }
++  out[3] = val;
++  return true;
++}
++
++bool ShouldRewriteIPv4(std::string_view tok) {
++  int oct[4];
++  if (!ParseIPv4Octets(tok, oct)) {
++    return false;
++  }
++  if (oct[0] == 10 || oct[0] == 127 || (oct[0] == 192 && oct[1] == 168) ||
++      (oct[0] == 172 && oct[1] >= 16 && oct[1] <= 31) ||
++      (oct[0] == 0 && oct[1] == 0 && oct[2] == 0 && oct[3] == 0)) {
++    return true;
++  }
++  return false;
++}
++
++bool IsMdnsLocal(std::string_view tok) {
++  return tok.size() > 6 && tok.ends_with(".local");
++}
++
++bool IsIPv6Token(std::string_view tok) {
++  return tok.find(':') != std::string_view::npos;
++}
++
++std::string RewriteAddressToken(std::string_view tok) {
++  const auto& rtc = argentum::GetMaskConfig().webrtc;
++  if (rtc.ipv4.empty() && rtc.ipv6.empty()) {
++    return std::string(tok);
++  }
++  if (ShouldRewriteIPv4(tok) || IsMdnsLocal(tok)) {
++    return !rtc.ipv4.empty() ? rtc.ipv4 : "0.0.0.0";
++  }
++  if (IsIPv6Token(tok) && !rtc.ipv6.empty()) {
++    return rtc.ipv6;
++  }
++  return std::string(tok);
++}
++
++std::string RewriteCandidateLine(std::string_view line) {
++  std::vector<std::string> tokens;
++  size_t i = 0;
++  while (i < line.size()) {
++    while (i < line.size() && line[i] == ' ') {
++      i++;
++    }
++    if (i >= line.size()) {
++      break;
++    }
++    size_t j = i;
++    while (j < line.size() && line[j] != ' ') {
++      j++;
++    }
++    tokens.emplace_back(line.substr(i, j - i));
++    i = j;
++  }
++  if (tokens.size() >= 6) {
++    tokens[4] = RewriteAddressToken(tokens[4]);
++    for (size_t k = 6; k + 1 < tokens.size(); k++) {
++      if (tokens[k] == "raddr") {
++        tokens[k + 1] = RewriteAddressToken(tokens[k + 1]);
++      }
++    }
++  }
++  std::string out;
++  for (size_t k = 0; k < tokens.size(); k++) {
++    if (k > 0) {
++      out.push_back(' ');
++    }
++    out.append(tokens[k]);
++  }
++  return out;
++}
++
++}  // namespace
++
++// static
++String RTCIceCandidate::SanitizeWebRTCAddress(const String& address) {
++  if (address.IsNull() || address.empty()) {
++    return address;
++  }
++  const auto& rtc = argentum::GetMaskConfig().webrtc;
++  if (rtc.ipv4.empty() && rtc.ipv6.empty()) {
++    return address;
++  }
++  std::string rewritten = RewriteAddressToken(address.Utf8());
++  return String::FromUtf8(rewritten);
++}
++
++// static
++String RTCIceCandidate::SanitizeWebRTCCandidate(const String& candidate) {
++  if (candidate.IsNull() || candidate.empty()) {
++    return candidate;
++  }
++  const auto& rtc = argentum::GetMaskConfig().webrtc;
++  if (rtc.ipv4.empty() && rtc.ipv6.empty()) {
++    return candidate;
++  }
++  return String::FromUtf8(RewriteCandidateLine(candidate.Utf8()));
++}
++
++// static
++String RTCIceCandidate::SanitizeWebRTCSdp(const String& sdp) {
++  if (sdp.IsNull() || sdp.empty()) {
++    return sdp;
++  }
++  const auto& rtc = argentum::GetMaskConfig().webrtc;
++  if (rtc.ipv4.empty() && rtc.ipv6.empty()) {
++    return sdp;
++  }
++  std::string raw = sdp.Utf8();
++  std::string out;
++  out.reserve(raw.size() + 160);
++  size_t pos = 0;
++  while (pos < raw.size()) {
++    size_t eol = raw.find('\n', pos);
++    size_t next = (eol == std::string::npos) ? raw.size() : (eol + 1);
++    std::string_view line(raw.data() + pos, next - pos);
++    bool has_cr = false;
++    bool has_lf = false;
++    if (!line.empty() && line.back() == '\n') {
++      has_lf = true;
++      line.remove_suffix(1);
++    }
++    if (!line.empty() && line.back() == '\r') {
++      has_cr = true;
++      line.remove_suffix(1);
++    }
++
++    if (line.starts_with("a=candidate:")) {
++      out.append(RewriteCandidateLine(line));
++    } else if (line.starts_with("c=IN IP4 ")) {
++      out.append("c=IN IP4 ");
++      out.append(RewriteAddressToken(line.substr(9)));
++    } else if (line.starts_with("c=IN IP6 ")) {
++      out.append("c=IN IP6 ");
++      out.append(RewriteAddressToken(line.substr(9)));
++    } else {
++      out.append(line);
++    }
++    if (has_cr) {
++      out.push_back('\r');
++    }
++    if (has_lf) {
++      out.push_back('\n');
++    }
++    pos = next;
++  }
++
++  if (!rtc.ipv4.empty() && out.find(rtc.ipv4) == std::string::npos) {
++    out.append("a=candidate:1 1 udp 2122260223 ");
++    out.append(rtc.ipv4);
++    out.append(" 54321 typ host\r\n");
++  }
++  if (!rtc.ipv6.empty() && out.find(rtc.ipv6) == std::string::npos) {
++    out.append("a=candidate:2 1 udp 2122194687 ");
++    out.append(rtc.ipv6);
++    out.append(" 54322 typ host\r\n");
++  }
++  return String::FromUtf8(out);
++}
++
+ RTCIceCandidate* RTCIceCandidate::Create(
+     ExecutionContext* context,
+     const RTCIceCandidateInit* candidate_init,
+@@ -86,7 +280,7 @@
+     : platform_candidate_(platform_candidate) {}
+ 
+ String RTCIceCandidate::candidate() const {
+-  return platform_candidate_->Candidate();
++  return SanitizeWebRTCCandidate(platform_candidate_->Candidate());
+ }
+ 
+ String RTCIceCandidate::sdpMid() const {
+@@ -119,7 +313,7 @@
+ }
+ 
+ String RTCIceCandidate::address() const {
+-  return platform_candidate_->Address();
++  return SanitizeWebRTCAddress(platform_candidate_->Address());
+ }
+ 
+ std::optional<V8RTCIceProtocol> RTCIceCandidate::protocol() const {
+@@ -143,7 +337,7 @@
+ }
+ 
+ String RTCIceCandidate::relatedAddress() const {
+-  return platform_candidate_->RelatedAddress();
++  return SanitizeWebRTCAddress(platform_candidate_->RelatedAddress());
+ }
+ 
+ std::optional<uint16_t> RTCIceCandidate::relatedPort() const {
+@@ -169,7 +363,8 @@
+ 
+ ScriptObject RTCIceCandidate::toJSONForBinding(ScriptState* script_state) {
+   V8ObjectBuilder result(script_state);
+-  result.AddString("candidate", platform_candidate_->Candidate());
++  result.AddString("candidate",
++                   SanitizeWebRTCCandidate(platform_candidate_->Candidate()));
+   result.AddString("sdpMid", platform_candidate_->SdpMid());
+   if (platform_candidate_->SdpMLineIndex())
+     result.AddNumber("sdpMLineIndex", *platform_candidate_->SdpMLineIndex());
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_session_description.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_session_description.cc
+@@ -38,6 +38,7 @@
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_session_description_init.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/frame/web_feature.h"
++#include "third_party/blink/renderer/modules/peerconnection/rtc_ice_candidate.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/heap/visitor.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+@@ -86,7 +87,7 @@
+ }
+ 
+ String RTCSessionDescription::sdp() const {
+-  return platform_session_description_->Sdp();
++  return RTCIceCandidate::SanitizeWebRTCSdp(platform_session_description_->Sdp());
+ }
+ 
+ void RTCSessionDescription::setSdp(const String& sdp) {
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
+@@ -43,6 +43,7 @@
+ #include "base/check_op.h"
+ #include "base/containers/to_vector.h"
+ #include "base/lazy_instance.h"
++#include "components/argentum/mask_config.h"
+ #include "base/location.h"
+ #include "base/logging.h"
+ #include "base/memory/scoped_refptr.h"
+@@ -2625,6 +2626,14 @@
+   DCHECK(!closed_);
+   DCHECK(GetExecutionContext()->IsContextThread());
+   DCHECK(platform_candidate);
++  String sanitized =
++      RTCIceCandidate::SanitizeWebRTCCandidate(platform_candidate->Candidate());
++  if (sanitized != platform_candidate->Candidate()) {
++    platform_candidate = MakeGarbageCollected<RTCIceCandidatePlatform>(
++        sanitized, platform_candidate->SdpMid(),
++        platform_candidate->SdpMLineIndex(),
++        platform_candidate->UsernameFragment(), platform_candidate->Url());
++  }
+   RTCIceCandidate* ice_candidate = RTCIceCandidate::Create(platform_candidate);
+   MaybeDispatchEvent(RTCPeerConnectionIceEvent::Create(ice_candidate));
+ }
+@@ -2985,6 +2994,23 @@
+                  ice_gathering_state));
+     if (ice_gathering_state ==
+         webrtc::PeerConnectionInterface::kIceGatheringComplete) {
++      const auto& rtc = argentum::GetMaskConfig().webrtc;
++      if (!rtc.ipv4.empty()) {
++        auto* cand4 = MakeGarbageCollected<RTCIceCandidatePlatform>(
++            String::FromUtf8("candidate:1 1 udp 2122260223 " + rtc.ipv4 +
++                             " 54321 typ host"),
++            String("0"), 0, String(), String());
++        ScheduleDispatchEvent(
++            RTCPeerConnectionIceEvent::Create(RTCIceCandidate::Create(cand4)));
++      }
++      if (!rtc.ipv6.empty()) {
++        auto* cand6 = MakeGarbageCollected<RTCIceCandidatePlatform>(
++            String::FromUtf8("candidate:2 1 udp 2122194687 " + rtc.ipv6 +
++                             " 54322 typ host"),
++            String("0"), 0, String(), String());
++        ScheduleDispatchEvent(
++            RTCPeerConnectionIceEvent::Create(RTCIceCandidate::Create(cand6)));
++      }
+       // If ICE gathering is completed, generate a null ICE candidate, to
+       // signal end of candidates.
+       ScheduleDispatchEvent(RTCPeerConnectionIceEvent::Create(nullptr));
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_stats_report.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_stats_report.cc
+@@ -43,6 +43,7 @@
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_stats_type.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_transport_stats.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_video_source_stats.h"
++#include "third_party/blink/renderer/modules/peerconnection/rtc_ice_candidate.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/loader/document_load_timing.h"
+@@ -535,6 +536,13 @@
+   // Non-standard and obsolete stats.
+   SET_STAT(webrtc_stat.is_remote, v8_stat->setIsRemote);
+   SET_STAT(webrtc_stat.ip, v8_stat->setIp);
++  if (v8_stat->hasAddress()) {
++    v8_stat->setAddress(
++        RTCIceCandidate::SanitizeWebRTCAddress(v8_stat->address()));
++  }
++  if (v8_stat->hasIp()) {
++    v8_stat->setIp(RTCIceCandidate::SanitizeWebRTCAddress(v8_stat->ip()));
++  }
+   return v8_stat;
+ }
+ 
