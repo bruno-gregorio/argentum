@@ -28,7 +28,7 @@ flags:
 
 - **From the project's folder**: `argentum` and `argentum --mcp-stdio` find the file in the working directory or, inside a Git repository, in a parent folder up to the repository root.
 - **From anywhere**: `argentum --config=<file-or-folder>`.
-- **With a window**: `argentum --headed` ignores `headless: true`, for example to log in by hand. It fails if the project is already running headless, since a running browser cannot change mode.
+- **With a window**: `argentum --headed` ignores `headless: true`. It fails if the project is already running headless, since a running browser cannot change mode.
 - **With an MCP client**: Every project can use the same command, without a port:
 
   ```sh
@@ -47,7 +47,7 @@ flags:
 - **`startUrls`**: Pages to open at startup if the command line names none.
 - **`spoof`**: The computer that websites see. Omit it to spoof nothing; `spoof: {}` uses the defaults.
   - `os`: `windows`, `macos`, or `linux`. Defaults to the real one.
-  - `seed`: Picks the hardware. Defaults to a fixed value per project, so the same logins keep coming from the same computer.
+  - `seed`: Picks the hardware. Defaults to a fixed value per project.
   - `locale`, `timezone`: Default to `en-US` and `America/New_York`.
   - `geoip`, `geoipDatabase`: Take the locale, timezone, and location from the proxy's exit address instead.
   - `overrides`: Any part of the [`ARGENTUM_CONFIG` contract](stealth.md#argentum_config-contract).
