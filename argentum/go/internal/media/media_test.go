@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -229,5 +230,47 @@ func TestDownscaleImageIfNeededBilinear(t *testing.T) {
 	}
 	if jw != 40 || jh != 20 || !bytes.HasPrefix(outJPG, []byte{0xff, 0xd8}) {
 		t.Fatalf("unexpected JPEG output dims=%dx%d len=%d", jw, jh, len(outJPG))
+	}
+}
+
+func TestAudioStreamServedAtItsURL(t *testing.T) {
+	backend := &mockMediaBackend{hasCB: true}
+	mgr := NewManager(backend)
+	mux := http.NewServeMux()
+	mgr.RegisterRoutes(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	for _, format := range []string{"wav", "pcm16"} {
+		t.Run(format, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			st, err := mgr.StartAudio(ctx, StartAudioOptions{TabID: "tab-1", AgentID: "a", Format: format})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/streams/audio/tab-1."+format, nil)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "audio/wav" {
+				t.Fatalf("status %d, type %q", resp.StatusCode, resp.Header.Get("Content-Type"))
+			}
+			head := make([]byte, 44)
+			if _, err := io.ReadFull(resp.Body, head); err != nil {
+				t.Fatal(err)
+			}
+			if string(head[0:4]) != "RIFF" || string(head[8:12]) != "WAVE" || binary.LittleEndian.Uint32(head[40:44]) != 0xFFFFFFFF {
+				t.Fatalf("not a streaming WAV header: % x", head)
+			}
+			mgr.PublishNativeAudioChunk(st.ID, []byte{1, 2, 3, 4}, 48000, 2, 0)
+			pcm := make([]byte, 4)
+			if _, err := io.ReadFull(resp.Body, pcm); err != nil || !bytes.Equal(pcm, []byte{1, 2, 3, 4}) {
+				t.Fatalf("pcm = %v, %v", pcm, err)
+			}
+			mgr.StopAudio(st.ID)
+		})
 	}
 }

@@ -1051,7 +1051,10 @@ func (m *Manager) handleVideoStream(w http.ResponseWriter, r *http.Request) {
 
 func (m *Manager) handleAudioStream(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/streams/audio/")
-	tabID := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(rest, ".ogg"), ".wav"), ".webm")
+	tabID := rest
+	for _, ext := range []string{".ogg", ".wav", ".webm", ".pcm16"} {
+		tabID = strings.TrimSuffix(tabID, ext)
+	}
 
 	m.mu.RLock()
 	st := m.audioByTab[tabID]
@@ -1087,9 +1090,9 @@ func (m *Manager) handleAudioStream(w http.ResponseWriter, r *http.Request) {
 
 	ct := "audio/ogg"
 	switch {
-	case strings.HasSuffix(rest, ".wav"), st.Format == "wav", st.Format == "pcm16":
+	case st.Format == "wav", st.Format == "pcm16":
 		ct = "audio/wav"
-	case strings.HasSuffix(rest, ".webm"), st.Format == "webm":
+	case st.Format == "webm":
 		ct = "audio/webm"
 	}
 	w.Header().Set("Content-Type", ct)
@@ -1101,6 +1104,14 @@ func (m *Manager) handleAudioStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var oggWriter *OggOpusWriter
+	if ct == "audio/wav" {
+		if _, err := w.Write(wavStreamHeader(st.SampleRate, st.Channels)); err != nil {
+			return
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
 	if ct == "audio/ogg" {
 		oggWriter = NewOggOpusWriter(w, 0)
 		if err := oggWriter.WriteHeaders(uint32(st.SampleRate), uint8(st.Channels)); err != nil {
