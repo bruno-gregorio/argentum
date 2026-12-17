@@ -1,0 +1,65 @@
+--- a/cc/BUILD.gn
++++ b/cc/BUILD.gn
+@@ -531,6 +531,7 @@
+   deps = [
+     "//base",
+     "//build:chromeos_buildflags",
++    "//components/argentum/foreground_switches",
+     "//components/metrics/dwa:dwa_builders",
+     "//components/metrics/dwa/mojom",
+     "//components/viz/client",
+--- a/cc/trees/presentation_time_callback_buffer.cc
++++ b/cc/trees/presentation_time_callback_buffer.cc
+@@ -7,6 +7,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "components/argentum/foreground_switches/foreground_switches.h"
+ #include "components/viz/common/quads/compositor_frame_metadata.h"
+ 
+ namespace cc {
+@@ -131,6 +132,11 @@
+   // entry to the queue.
+   if (frame_token_infos_.empty() ||
+       frame_token > frame_token_infos_.back().token) {
++    if (argentum::IsAllTabsForegroundEnabled()) {
++      while (frame_token_infos_.size() >= kMaxBufferSize) {
++        frame_token_infos_.pop_front();
++      }
++    }
+     frame_token_infos_.emplace_back(frame_token);
+     DCHECK_LE(frame_token_infos_.size(), kMaxBufferSize);
+   }
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -1870,6 +1870,7 @@
+     "//cc",
+     "//cc/mojo_embedder",
+     "//components/argentum:mask_config",
++    "//components/argentum/foreground_switches",
+     "//components/input",
+     "//components/language_detection/content/common",
+     "//components/language_detection/content/common:common_blink",
+--- a/third_party/blink/renderer/platform/widget/compositing/layer_tree_view.cc
++++ b/third_party/blink/renderer/platform/widget/compositing/layer_tree_view.cc
+@@ -35,6 +35,7 @@
+ #include "cc/trees/presentation_time_callback_buffer.h"
+ #include "cc/trees/render_frame_metadata_observer.h"
+ #include "cc/trees/swap_promise.h"
++#include "components/argentum/foreground_switches/foreground_switches.h"
+ #include "components/viz/common/frame_sinks/begin_frame_args.h"
+ #include "components/viz/common/frame_sinks/begin_frame_source.h"
+ #include "components/viz/common/quads/compositor_frame_metadata.h"
+@@ -552,6 +553,12 @@
+     }
+     DCHECK_GT(frame_token, previous_frame_token);
+   }
++  if (argentum::IsAllTabsForegroundEnabled()) {
++    while (callbacks.size() >=
++           cc::PresentationTimeCallbackBuffer::kMaxBufferSize) {
++      callbacks.pop_front();
++    }
++  }
+   Vector<Callback> new_callbacks;
+   new_callbacks.push_back(std::move(callback));
+   callbacks.emplace_back(frame_token, std::move(new_callbacks));

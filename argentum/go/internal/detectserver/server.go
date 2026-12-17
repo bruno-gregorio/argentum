@@ -54,6 +54,7 @@ func NewHandler() http.Handler {
 	mux.HandleFunc("/sites/audio-media", handleAudioMediaSite)
 	mux.HandleFunc("/sites/network-geo", handleNetworkGeoSite)
 	mux.HandleFunc("/sites/network-geo/worker.js", handleNetworkGeoWorker)
+	mux.HandleFunc("/sites/foreground-tabs", handleForegroundTabsSite)
 
 	return mux
 }

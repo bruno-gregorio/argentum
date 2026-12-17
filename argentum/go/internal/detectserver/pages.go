@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 const sharedStyles = `<style>
@@ -166,6 +167,11 @@ func handleIndex(w http.ResponseWriter, r *http.Request) {
       <h2>6. Timezone, Locale, Geo &amp; WebRTC</h2>
       <p>Validates main/worker timezone, <code>Date.toString()</code> offset, <code>Intl</code> locale parity, Geolocation accuracy, and WebRTC candidate/SDP/<code>getStats()</code> + mDNS/IPv4/IPv6 spoofing.</p>
       <a href="/sites/network-geo">Open /sites/network-geo &rarr;</a>
+    </div>
+    <div class="card">
+      <h2>7. Foreground Tabs &amp; Throttling</h2>
+      <p>Measures <code>document.visibilityState</code>, <code>document.hasFocus()</code>, <code>requestAnimationFrame</code> cadence, 100ms <code>setInterval</code> jitter, and background CDP input dispatch.</p>
+      <a href="/sites/foreground-tabs">Open /sites/foreground-tabs &rarr;</a>
     </div>
   </div>
 </div>
@@ -1498,4 +1504,124 @@ self.postMessage({
   offset: new Date().getTimezoneOffset()
 });`
 	writeJS(w, js)
+}
+
+func handleForegroundTabsSite(w http.ResponseWriter, r *http.Request) {
+	controlsHTML := `
+<div id="fg-controls" style="position:fixed;top:8px;left:8px;z-index:9999;display:flex;gap:8px;align-items:center;background:#161b22;border:1px solid #30363d;padding:6px 10px;border-radius:6px;">
+  <button id="probe-btn" type="button" style="width:140px;height:40px;background:#238636;color:#fff;border:none;border-radius:4px;cursor:pointer;font-weight:600;">Probe Click</button>
+  <input id="probe-input" type="text" placeholder="background input" style="width:200px;height:32px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:0 8px;">
+</div>`
+	script := `
+(() => {
+  const probeState = {
+    rafCount: 0,
+    intervalTicks: 0,
+    intervalDeltas: [],
+    lastIntervalTs: performance.now(),
+    visibilityChanges: 0,
+    blurEvents: 0,
+    focusEvents: 0,
+    clicks: 0,
+  };
+
+  document.addEventListener('visibilitychange', () => {
+    probeState.visibilityChanges++;
+  });
+  window.addEventListener('blur', () => {
+    probeState.blurEvents++;
+  });
+  window.addEventListener('focus', () => {
+    probeState.focusEvents++;
+  });
+
+  const btn = document.getElementById('probe-btn');
+  const inp = document.getElementById('probe-input');
+  if (btn) {
+    btn.addEventListener('click', () => {
+      probeState.clicks++;
+    });
+  }
+
+  function rafLoop() {
+    probeState.rafCount++;
+    requestAnimationFrame(rafLoop);
+  }
+  requestAnimationFrame(rafLoop);
+
+  setInterval(() => {
+    const now = performance.now();
+    probeState.intervalDeltas.push(now - probeState.lastIntervalTs);
+    probeState.lastIntervalTs = now;
+    probeState.intervalTicks++;
+  }, 100);
+
+  window.__FG_PROBE__ = {
+    reset() {
+      probeState.rafCount = 0;
+      probeState.intervalTicks = 0;
+      probeState.intervalDeltas = [];
+      probeState.lastIntervalTs = performance.now();
+      probeState.visibilityChanges = 0;
+      probeState.blurEvents = 0;
+      probeState.focusEvents = 0;
+      probeState.clicks = 0;
+      if (inp) inp.value = '';
+      return true;
+    },
+    buttonCenter() {
+      const r = btn.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    },
+    inputCenter() {
+      const r = inp.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    },
+    snapshot() {
+      const deltas = probeState.intervalDeltas;
+      let sum = 0;
+      let max = 0;
+      for (let i = 0; i < deltas.length; i++) {
+        sum += deltas[i];
+        if (deltas[i] > max) max = deltas[i];
+      }
+      return {
+        visibilityState: document.visibilityState,
+        hidden: document.hidden,
+        hasFocus: document.hasFocus(),
+        rafCount: probeState.rafCount,
+        intervalTicks: probeState.intervalTicks,
+        avgIntervalMs: deltas.length > 0 ? sum / deltas.length : 0,
+        maxIntervalMs: max,
+        visibilityChanges: probeState.visibilityChanges,
+        blurEvents: probeState.blurEvents,
+        focusEvents: probeState.focusEvents,
+        clicks: probeState.clicks,
+        inputValue: inp ? inp.value : '',
+      };
+    },
+  };
+
+  const runners = [
+    ['initial_visible_and_focused', () => {
+      const vis = document.visibilityState;
+      const focused = document.hasFocus();
+      return {
+        passed: vis === 'visible' && focused === true,
+        detail: 'Page starts with visibilityState=visible and document.hasFocus()=true',
+        expected: 'visible, focused=true',
+        actual: vis + ', focused=' + focused,
+      };
+    }],
+  ];
+  runChecks('foreground-tabs', runners);
+})();`
+
+	html := strings.Replace(
+		renderPageShell("7. Foreground Tabs & Throttling", "Tests document visibility, focus emulation, rAF cadence, 100ms timers, and background input/screenshot.", script),
+		`<div class="wrap">`,
+		controlsHTML+"\n"+`<div class="wrap" style="margin-top:64px">`,
+		1,
+	)
+	writeHTML(w, html)
 }

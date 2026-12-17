@@ -1,0 +1,202 @@
+--- a/content/browser/renderer_host/render_widget_host_impl.cc
++++ b/content/browser/renderer_host/render_widget_host_impl.cc
+@@ -1893,6 +1893,19 @@
+     }
+   }
+ 
++  // Keys of agents skip the browser's own handling below, which is where Escape
++  // releases the pointer.
++  if (argentum::IsAllTabsForegroundEnabled() && key_event.skip_if_unhandled &&
++      delegate_ && delegate_->GetPointerLockWidget() &&
++      (key_event.GetType() == WebInputEvent::Type::kRawKeyDown ||
++       key_event.GetType() == WebInputEvent::Type::kKeyDown) &&
++      key_event.windows_key_code == ui::VKEY_ESCAPE) {
++    delegate_->GetPointerLockWidget()->RejectPointerLockOrUnlockIfNecessary(
++        blink::mojom::PointerLockResult::kUserRejected);
++    suppress_events_until_keydown_ = true;
++    return;
++  }
++
+   // First, let keypress listeners take a shot at handling the event.  If a
+   // listener handles the event, it should not be propagated to the renderer.
+   if (KeyPressListenersHandleEvent(key_event)) {
+@@ -3786,7 +3799,7 @@
+ void RenderWidgetHostImpl::RequestMouseLockChange(
+     bool unadjusted_movement,
+     PointerLockContext::RequestMouseLockChangeCallback response) {
+-  if (!view_ || !view_->HasFocus()) {
++  if (!view_ || !view_->CanBePointerLocked()) {
+     std::move(response).Run(blink::mojom::PointerLockResult::kWrongDocument);
+     return;
+   }
+@@ -4003,7 +4016,7 @@
+     return false;
+   }
+ 
+-  if (!view_ || !view_->HasFocus()) {
++  if (!view_ || !view_->CanBePointerLocked()) {
+     std::move(request_pointer_lock_callback_)
+         .Run(blink::mojom::PointerLockResult::kWrongDocument,
+              /*context=*/mojo::NullRemote());
+--- a/content/browser/renderer_host/render_widget_host_view_base.cc
++++ b/content/browser/renderer_host/render_widget_host_view_base.cc
+@@ -17,6 +17,7 @@
+ #include "base/time/time.h"
+ #include "base/unguessable_token.h"
+ #include "build/build_config.h"
++#include "components/argentum/foreground_switches/foreground_switches.h"
+ #include "components/input/event_with_latency_info.h"
+ #include "components/input/render_widget_host_input_event_router.h"
+ #include "components/input/render_widget_host_view_input_observer.h"
+@@ -469,6 +470,11 @@
+ }
+ 
+ bool RenderWidgetHostViewBase::CanBePointerLocked() {
++#if defined(USE_AURA)
++  if (argentum::IsAllTabsForegroundEnabled()) {
++    return true;
++  }
++#endif
+   return HasFocus();
+ }
+ 
+--- a/content/browser/renderer_host/render_widget_host_view_event_handler.cc
++++ b/content/browser/renderer_host/render_widget_host_view_event_handler.cc
+@@ -13,6 +13,7 @@
+ #include "base/numerics/safe_conversions.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#include "components/argentum/foreground_switches/foreground_switches.h"
+ #include "components/input/render_widget_host_input_event_router.h"
+ #include "components/input/switches.h"
+ #include "components/viz/common/features.h"
+@@ -153,6 +154,13 @@
+   if (mouse_locked_)
+     return blink::mojom::PointerLockResult::kSuccess;
+ 
++  if (argentum::IsAllTabsForegroundEnabled() &&
++      (display::Screen::Get()->IsHeadless() || !window_->HasFocus())) {
++    mouse_locked_ = true;
++    mouse_locked_without_cursor_ = true;
++    return blink::mojom::PointerLockResult::kSuccess;
++  }
++
+   if (request_unadjusted_movement && window_->GetHost()) {
+     mouse_locked_unadjusted_movement_ =
+         window_->GetHost()->RequestUnadjustedMovement();
+@@ -200,6 +208,10 @@
+   if (!mouse_locked_)
+     return blink::mojom::PointerLockResult::kUserRejected;
+ 
++  if (mouse_locked_without_cursor_) {
++    return blink::mojom::PointerLockResult::kSuccess;
++  }
++
+   if (!request_unadjusted_movement) {
+     mouse_locked_unadjusted_movement_.reset();
+     return blink::mojom::PointerLockResult::kSuccess;
+@@ -233,6 +245,11 @@
+   mouse_locked_ = false;
+   mouse_locked_unadjusted_movement_.reset();
+ 
++  if (std::exchange(mouse_locked_without_cursor_, false)) {
++    host_->LostPointerLock();
++    return;
++  }
++
+   aura::Window* root_window = window_ ? window_->GetRootWindow() : nullptr;
+   if (!root_window) {
+     return;
+@@ -840,6 +857,14 @@
+ 
+ void RenderWidgetHostViewEventHandler::HandleMouseEventWhileLocked(
+     ui::MouseEvent* event) {
++  if (mouse_locked_without_cursor_) {
++    // In headless mode, these are not movements but updates of what is below a
++    // mouse at 0,0 that does not exist. Otherwise, the cursor is the user's and
++    // is not part of the lock.
++    event->SetHandled();
++    return;
++  }
++
+   aura::client::CursorClient* cursor_client =
+       aura::client::GetCursorClient(window_->GetRootWindow());
+ 
+--- a/content/browser/renderer_host/render_widget_host_view_event_handler.h
++++ b/content/browser/renderer_host/render_widget_host_view_event_handler.h
+@@ -276,6 +276,10 @@
+   // locked.
+   bool mouse_locked_ = false;
+ 
++  // Whether the lock leaves the cursor of the system alone, because the page
++  // does not have it: there is none, or another tab has the focus.
++  bool mouse_locked_without_cursor_ = false;
++
+   // Screen-DIP position captured before emulated pointer lock moves the cursor.
+   // Unset when native pointer lock or the legacy restoration path is used.
+   std::optional<gfx::Point> pointer_lock_restore_position_;
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -4861,6 +4861,13 @@
+     const input::NativeWebKeyboardEvent& event) {
+   OPTIONAL_TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("content.verbose"),
+                         "WebContentsImpl::PreHandleKeyboardEvent");
++  if (pointer_lock_skips_delegate_ && pointer_lock_widget_ &&
++      event.GetType() == input::NativeWebKeyboardEvent::Type::kRawKeyDown &&
++      event.windows_key_code == ui::VKEY_ESCAPE) {
++    pointer_lock_widget_->RejectPointerLockOrUnlockIfNecessary(
++        blink::mojom::PointerLockResult::kUserRejected);
++    return KeyboardEventProcessingResult::HANDLED;
++  }
+   auto* outermost_contents = GetOutermostWebContents();
+   // TODO(wjmaclean): Generalize this to forward all key events to the outermost
+   // delegate's handler.
+@@ -5566,6 +5573,24 @@
+   }
+ 
+   WebContentsDelegate* delegate = GetFirstWebContentsDelegate();
++#if defined(USE_AURA)
++  RenderWidgetHostView* const top_level_view =
++      GetTopLevelRenderWidgetHostView();
++  if (widget_in_frame_tree && delegate && top_level_view &&
++      argentum::IsAllTabsForegroundEnabled() &&
++      (display::Screen::Get()->IsHeadless() || !top_level_view->HasFocus())) {
++    SetPointerLockWidgetInParentChain(render_widget_host);
++    observers_.NotifyObservers(&WebContentsObserver::PointerLockRequested);
++    pointer_lock_skips_delegate_ = true;
++    if (!GotResponseToPointerLockRequest(
++            user_gesture || last_unlocked_by_target
++                ? blink::mojom::PointerLockResult::kSuccess
++                : blink::mojom::PointerLockResult::kRequiresUserGesture)) {
++      pointer_lock_skips_delegate_ = false;
++    }
++    return;
++  }
++#endif
+   if (widget_in_frame_tree && delegate) {
+     SetPointerLockWidgetInParentChain(render_widget_host);
+     observers_.NotifyObservers(&WebContentsObserver::PointerLockRequested);
+@@ -5601,6 +5626,10 @@
+   pointer_lock_widget_->SendPointerLockLost();
+   SetPointerLockWidgetInParentChain(nullptr);
+ 
++  if (std::exchange(pointer_lock_skips_delegate_, false)) {
++    return;
++  }
++
+   WebContentsDelegate* delegate = GetFirstWebContentsDelegate();
+   if (delegate) {
+     delegate->LostPointerLock();
+--- a/content/browser/web_contents/web_contents_impl.h
++++ b/content/browser/web_contents/web_contents_impl.h
+@@ -2781,6 +2781,10 @@
+   raw_ptr<RenderWidgetHostImpl, DanglingUntriaged> pointer_lock_widget_ =
+       nullptr;
+ 
++  // Whether the pointer lock was granted without `delegate_`, which only knows
++  // one lock per window and gives it to the active tab.
++  bool pointer_lock_skips_delegate_ = false;
++
+   // Stores the RenderWidgetHost that currently holds a keyboard lock or nullptr
+   // if no RenderWidgetHost has the keyboard locked.
+   raw_ptr<RenderWidgetHostImpl, DanglingUntriaged> keyboard_lock_widget_ =

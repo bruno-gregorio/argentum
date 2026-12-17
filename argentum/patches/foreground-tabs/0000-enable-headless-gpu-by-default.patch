@@ -1,0 +1,62 @@
+--- a/components/headless/gpu_util/headless_gpu_util.cc
++++ b/components/headless/gpu_util/headless_gpu_util.cc
+@@ -4,19 +4,31 @@
+ 
+ #include "components/headless/gpu_util/headless_gpu_util.h"
+ 
++#include "build/build_config.h"
+ #include "content/public/common/content_switches.h"
+ #include "ui/gl/gl_switches.h"
+ 
+ namespace headless {
+ 
+ void ConfigureHeadlessSwiftShaderCommandLine(base::CommandLine& command_line) {
+   if (command_line.HasSwitch(::switches::kEnableUnsafeSwiftShader)) {
+     command_line.AppendSwitchASCII(::switches::kUseGL,
+                                    gl::kGLImplementationANGLEName);
+     command_line.AppendSwitchASCII(
+         ::switches::kUseANGLE, gl::kANGLEImplementationSwiftShaderForWebGLName);
+-  } else if (!command_line.HasSwitch(::switches::kDisableGpu)) {
+-    command_line.AppendSwitch(::switches::kDisableGpu);
++    return;
+   }
++  if (command_line.HasSwitch(::switches::kDisableGpu)) {
++    return;
++  }
++#if BUILDFLAG(IS_LINUX)
++  if (!command_line.HasSwitch(::switches::kUseGL) &&
++      !command_line.HasSwitch(::switches::kUseANGLE)) {
++    command_line.AppendSwitchASCII(::switches::kUseGL,
++                                   gl::kGLImplementationANGLEName);
++    command_line.AppendSwitchASCII(::switches::kUseANGLE,
++                                   gl::kANGLEImplementationOpenGLEGLName);
++  }
++#endif
+ }
+ 
+ }  // namespace headless
+--- a/chrome/browser/headless/headless_mode_init.cc
++++ b/chrome/browser/headless/headless_mode_init.cc
+@@ -106,9 +106,8 @@
+ 
+     // If Ozone/Headless is enabled, Vulkan initialization crashes unless
+     // Angle implementation is specified explicitly.
+     if (!command_line.HasSwitch(switches::kUseGL) &&
+-        !command_line.HasSwitch(switches::kUseANGLE) &&
+-        !command_line.HasSwitch(switches::kEnableGPU)) {
++        !command_line.HasSwitch(switches::kUseANGLE)) {
+       ConfigureHeadlessSwiftShaderCommandLine(command_line);
+     }
+ #endif  // BUILDFLAG(IS_LINUX)
+--- a/headless/lib/headless_content_main_delegate.cc
++++ b/headless/lib/headless_content_main_delegate.cc
+@@ -260,8 +260,7 @@
+   // Use software rendering by default, but don't mess with gl and angle
+   // switches if user is overriding them.
+   if (!command_line->HasSwitch(::switches::kUseGL) &&
+-      !command_line->HasSwitch(::switches::kUseANGLE) &&
+-      !command_line->HasSwitch(switches::kEnableGPU)) {
++      !command_line->HasSwitch(::switches::kUseANGLE)) {
+     ConfigureHeadlessSwiftShaderCommandLine(*command_line);
+   }
+ #if BUILDFLAG(IS_OZONE)
