@@ -41,6 +41,7 @@ func write(t *testing.T, path, content string) string {
 func TestJSONAndYAMLAreEquivalent(t *testing.T) {
 	data := isolate(t)
 	root := filepath.Dir(data)
+	abs := filepath.ToSlash(filepath.Join(root, "abs")) // "/abs" alone is not absolute on Windows.
 	yml := write(t, filepath.Join(root, "y", "argentum.yaml"), `
 # A comment.
 name: shop
@@ -56,7 +57,7 @@ spoof:
 mcp:
   port: 10900
   isolated: true
-  allowUploadDirs: [uploads, /srv]
+  allowUploadDirs: [uploads, "`+abs+`"]
   maxSessions: 3
 flags:
   - --disable-gpu
@@ -64,7 +65,7 @@ flags:
 	jsn := write(t, filepath.Join(root, "j", "argentum.json"), `{
 "name":"shop","headless":true,"screen":{"width":1600,"height":900,"scale":1.5},"window":{"width":1200,"height":800},
 "proxy":"socks5://127.0.0.1:1080","spoof":{"os":"windows","seed":1234567890123456789,"geoip":true,"geoipDatabase":"~/geo.mmdb"},
-"mcp":{"port":10900,"isolated":true,"allowUploadDirs":["uploads","/srv"],"maxSessions":3},"flags":["--disable-gpu"]}`)
+"mcp":{"port":10900,"isolated":true,"allowUploadDirs":["uploads","`+abs+`"],"maxSessions":3},"flags":["--disable-gpu"]}`)
 	for _, file := range []string{yml, jsn} {
 		c, err := Load(filepath.Dir(file))
 		if err != nil {
@@ -74,7 +75,7 @@ flags:
 			"--user-data-dir=" + filepath.Join(data, "shop"), "--headless=new", "--window-size=1200,800",
 			"--proxy-server=socks5://127.0.0.1:1080", "--argentum-os=windows", "--argentum-seed=1234567890123456789",
 			"--argentum-geoip", "--argentum-geoip-db=" + filepath.Join(root, "geo.mmdb"), "--mcp-port=10900", "--mcp-isolated",
-			"--mcp-allow-upload-dir=" + filepath.Join(filepath.Dir(file), "uploads"), "--mcp-allow-upload-dir=/srv",
+			"--mcp-allow-upload-dir=" + filepath.Join(filepath.Dir(file), "uploads"), "--mcp-allow-upload-dir=" + filepath.FromSlash(abs),
 			"--mcp-max-sessions=3", "--disable-gpu",
 		}
 		if got := c.Args(); !reflect.DeepEqual(got, want) {
