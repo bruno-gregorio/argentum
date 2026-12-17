@@ -2025,7 +2025,7 @@ func (s *Server) registerMediaTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "zoom": z}), nil
 	})
 
-	s.addTool("viewport_resize", "Change the size that a tab's page sees for its viewport.", map[string]any{
+	s.addTool("viewport_resize", "Change the size that a tab's page sees for its viewport. With a spoofed OS profile, the page keeps the profile's devicePixelRatio, touch points, pointer type, and user agent, whatever device_scale_factor and mobile say.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "width": map[string]any{"type": "integer"}, "height": map[string]any{"type": "integer"}, "device_scale_factor": map[string]any{"type": "number"}, "mobile": map[string]any{"type": "boolean"}},
 		"required":   []string{"width", "height"},
