@@ -280,6 +280,7 @@ func (s *Server) Handler() http.Handler {
 			"ok":              true,
 			"server":          "argentum-mcp",
 			"port":            s.cfg.Port,
+			"pid":             os.Getpid(),
 			"video_capturers": v,
 			"audio_capturers": a,
 		})
