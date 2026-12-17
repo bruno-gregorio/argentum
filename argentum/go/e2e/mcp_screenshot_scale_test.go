@@ -40,12 +40,23 @@ func TestMCP_ScreenshotSizeAndScale(t *testing.T) {
 	}
 	near := func(a, b float64) bool { return math.Abs(a-b) < 0.02 }
 
+	// A limit is filled exactly, not just kept to.
 	for _, format := range []string{"webp", "png"} {
-		if s := take(map[string]any{"format": format, "full_page": true, "max_width": 300}); s.Out.Width > 300 || s.Out.Width == 0 {
-			t.Errorf("%s full page with max_width 300: %vx%v", format, s.Out.Width, s.Out.Height)
-		}
-		if s := take(map[string]any{"format": format, "full_page": true, "resolution": "360p"}); s.Out.Width > 640 || s.Out.Height > 360 || s.Out.Width == 0 {
-			t.Errorf("%s full page at 360p: %vx%v", format, s.Out.Width, s.Out.Height)
+		for _, tc := range []struct {
+			args         map[string]any
+			wantW, wantH float64 // 0 for either
+		}{
+			{map[string]any{"full_page": true, "max_width": 300}, 300, 0},
+			{map[string]any{"full_page": true, "max_height": 800}, 0, 800},
+			{map[string]any{"full_page": true, "resolution": "360p"}, 0, 360},
+			{map[string]any{"selector": "#b", "max_width": 150}, 150, 100},
+			{map[string]any{"clip": map[string]any{"x": 10, "y": 20, "width": 100, "height": 50}, "max_width": 50}, 50, 25},
+		} {
+			tc.args["format"] = format
+			s := take(tc.args)
+			if (tc.wantW > 0 && s.Out.Width != tc.wantW) || (tc.wantH > 0 && s.Out.Height != tc.wantH) || s.Out.Width == 0 {
+				t.Errorf("%v: %vx%v, want width %v height %v", tc.args, s.Out.Width, s.Out.Height, tc.wantW, tc.wantH)
+			}
 		}
 	}
 
