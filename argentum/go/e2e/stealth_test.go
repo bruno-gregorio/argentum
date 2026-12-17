@@ -381,7 +381,8 @@ func TestStealth_AppImageSmoke(t *testing.T) {
 		"APPIMAGE_EXTRACT_AND_RUN=1",
 		"ARGENTUM_CONFIG=" + raw,
 	}
-	browser := launchBinary(t, appImage, env, true, 45*time.Second)
+	// Any free port: the AppImage may already be running on the default one.
+	browser := launchBinaryWithArgs(t, appImage, env, []string{"--mcp-port=0"}, true, 45*time.Second)
 
 	t.Run("automation", func(t *testing.T) {
 		runSuite(t, browser, srv.URL+"/sites/automation", true)
@@ -402,7 +403,7 @@ func TestStealth_AppImageSmoke(t *testing.T) {
 			t,
 			appImage,
 			[]string{"APPIMAGE_EXTRACT_AND_RUN=1"},
-			[]string{"--new-instance", "--argentum-profile", "--argentum-os=windows", "--argentum-seed=133742"},
+			[]string{"--mcp-port=0", "--argentum-profile", "--argentum-os=windows", "--argentum-seed=133742"},
 			true,
 			45*time.Second,
 		)
