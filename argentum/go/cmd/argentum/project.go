@@ -86,7 +86,7 @@ func applyProject(args []string, workDir string) (out []string, p *project.Confi
 // flag can take its value from the next argument.
 var projectSettings = map[string]bool{
 	"user-data-dir": false, "new-instance": false, "headless": false, "window-size": false,
-	"screen-info": false, "proxy-server": false, "disable-mcp": false, "mcp-isolated": false,
+	"screen-info": false, "proxy-server": false, "disable-mcp": false, "mcp-isolated": false, "mcp-dom-on-disk": false,
 	"mcp-port": true, "mcp-max-ports": true, "mcp-allow-upload-dir": true, "mcp-download-dir": true,
 	"mcp-max-sessions": true, "mcp-max-tabs-per-agent": true, "mcp-max-total-tabs": true,
 	"argentum-profile": false, "argentum-os": true, "argentum-seed": true,
