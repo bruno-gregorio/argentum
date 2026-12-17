@@ -91,7 +91,7 @@ Runtime identity overrides are passed as JSON via `ARGENTUM_CONFIG` (inline JSON
 `package_appimage.py` compiles [cmd/argentum](../../argentum/go/cmd/argentum/) with `CGO_ENABLED=0` and bundles it as `usr/bin/argentum` (no Python runtime is shipped). The launcher strips `--argentum-*` flags, optionally builds `ARGENTUM_CONFIG`, sets `LD_LIBRARY_PATH` and `CHROME_WRAPPER`, and starts `usr/lib/argentum/chrome`. It keeps running next to the browser as the [MCP server](mcp.md); with `--disable-mcp`, the browser replaces it through `syscall.Exec`.
 
 - **Profile generation** — `--argentum-profile`, `--argentum-os=<windows|macos|linux>`, and `--argentum-seed=<n>` synthesize a coherent hardware/software preset without setting `ARGENTUM_CONFIG` manually; omit these flags to pass through any existing `ARGENTUM_CONFIG` untouched.
-- **External config & inspection** — `--argentum-config=<path|json>` loads a base config, and `--argentum-print-config` writes the resolved JSON to stdout without launching Chromium.
+- **External config & inspection** — `--argentum-fingerprint-config=<path|json>` loads a base config (not to be confused with a [project config](configs.md)), and `--argentum-print-config` writes the resolved JSON to stdout without launching Chromium.
 - **Proxy-aware GeoIP** — `--argentum-geoip` with `--argentum-geoip-db=<path>` (or `ARGENTUM_GEOIP_DB` / `usr/share/argentum/GeoLite2-City.mmdb`) probes the exit IP via HTTP or SOCKS5 (`--argentum-proxy` or Chromium's `--proxy-server`), applying timezone, locale, coordinates, and `webrtc.ipv4`/`ipv6`.
 
   ```sh

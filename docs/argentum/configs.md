@@ -1,0 +1,76 @@
+# Project Configs
+
+Each project can keep an `argentum.json` or `argentum.yaml` file that replaces launcher flags and gives the project its own logins. Parsed in [`argentum/go/internal/project/`](../../argentum/go/internal/project/) and applied in [`project.go`](../../argentum/go/cmd/argentum/project.go).
+
+## Example
+
+Only `name` is required. JSON files use the same keys.
+
+```yaml
+name: my-shop
+headless: true
+screen: { width: 1920, height: 1080, scale: 1 }
+proxy: socks5://127.0.0.1:1080
+startUrls: [https://example.com]
+spoof:
+  os: windows
+  locale: pt-BR
+  timezone: America/Sao_Paulo
+  overrides:
+    navigator: { hardwareConcurrency: 8 }
+mcp:
+  downloadDir: ./downloads
+flags:
+  - --disable-gpu
+```
+
+## Usage
+
+- **From the project's folder**: `argentum` and `argentum --mcp-stdio` find the file in the working directory or, inside a Git repository, in a parent folder up to the repository root.
+- **From anywhere**: `argentum --config=<file-or-folder>`.
+- **With a window**: `argentum --headed` ignores `headless: true`, for example to log in by hand. It fails if the project is already running headless, since a running browser cannot change mode.
+- **With an MCP client**: Every project can use the same command, without a port:
+
+  ```sh
+  claude mcp add argentum --scope user -- /path/to/Argentum.AppImage --mcp-stdio
+  ```
+
+## Settings
+
+- **`name`**: Identifies the project. Lowercase letters, digits, `-`, and `_`. Browser data is stored in `argentum-projects/<name>` in the user's config folder (`~/.config` on Linux).
+- **`description`**: Free text.
+- **`userDataDir`**: Another folder for the browser data.
+- **`headless`**: Never open a window. Without it, a window opens if there is a display.
+- **`screen`**: `width`, `height`, and `scale`, as pages see them in `screen.width`, `screen.height`, and `devicePixelRatio`. Sets the simulated monitor in headless mode, and the reported one when `spoof` is set. Defaults to the spoofed computer's screen, or 1920x1080.
+- **`window`**: Initial `width` and `height`.
+- **`proxy`**: Same as `--proxy-server`.
+- **`startUrls`**: Pages to open at startup if the command line names none.
+- **`spoof`**: The computer that websites see. Omit it to spoof nothing; `spoof: {}` uses the defaults.
+  - `os`: `windows`, `macos`, or `linux`. Defaults to the real one.
+  - `seed`: Picks the hardware. Defaults to a fixed value per project, so the same logins keep coming from the same computer.
+  - `locale`, `timezone`: Default to `en-US` and `America/New_York`.
+  - `geoip`, `geoipDatabase`: Take the locale, timezone, and location from the proxy's exit address instead.
+  - `overrides`: Any part of the [`ARGENTUM_CONFIG` contract](stealth.md#argentum_config-contract).
+- **`mcp`**: `enabled`, `port`, `isolated`, `allowUploadDirs`, `downloadDir`, `maxSessions`, `maxTabsPerAgent`, and `maxTotalTabs`, as described in [mcp.md](mcp.md#cli-flags). `port` defaults to any free port, which `--mcp-stdio` finds by itself.
+- **`flags`**: Any other launcher or Chromium flags.
+
+## Rules
+
+- Flags typed on the command line win over the file.
+- Unknown settings are errors.
+- Relative paths start at the file's folder, and `~` is the home folder.
+- `--user-data-dir` and `--new-instance` turn off the automatic search, and cannot be combined with `--config`.
+- One browser runs per project. Later launches and MCP clients join it.
+
+## Security
+
+- **A file found automatically is not trusted**: It may come from someone else's repository, so it cannot set `flags` or `userDataDir`. Use `--config` to allow them.
+- **Logins belong to one file**: The first file to use a `name` owns its browser data, and another file with the same name is refused. After moving a project, run it once with `--config`.
+
+## Verification
+
+```sh
+cd argentum/go
+go test ./internal/project ./cmd/argentum
+ARGENTUM_BIN=/path/to/chrome go test -run TestProjectConfig ./e2e/
+```
