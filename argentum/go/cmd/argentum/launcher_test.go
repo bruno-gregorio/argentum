@@ -160,6 +160,7 @@ func TestParseFlagsMCP(t *testing.T) {
 		"--mcp-max-sessions=12",
 		"--mcp-max-tabs-per-agent=4",
 		"--mcp-max-total-tabs=20",
+		"--mcp-dom-on-disk",
 		"--headless=new",
 	}
 	opts, chromeArgs, err := ParseFlags(in)
@@ -176,7 +177,7 @@ func TestParseFlagsMCP(t *testing.T) {
 	if opts.UserDataDir != "/tmp/arg-prof" {
 		t.Fatalf("unexpected MCP opts: %+v", opts)
 	}
-	if opts.MCPDownloadDir != "/tmp/downloads" || opts.MCPMaxSessions != 12 || opts.MCPMaxTabsAgent != 4 || opts.MCPMaxTotalTabs != 20 {
+	if opts.MCPDownloadDir != "/tmp/downloads" || opts.MCPMaxSessions != 12 || opts.MCPMaxTabsAgent != 4 || opts.MCPMaxTotalTabs != 20 || !opts.MCPDOMOnDisk {
 		t.Fatalf("unexpected MCP quota/dir opts: %+v", opts)
 	}
 

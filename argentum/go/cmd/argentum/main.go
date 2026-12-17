@@ -257,6 +257,15 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 	if ln != nil {
 		baseURL := fmt.Sprintf("http://127.0.0.1:%d", boundPort)
 		mcpURL := baseURL + "/mcp"
+		domDir := ""
+		if !opts.MCPDOMOnDisk {
+			domDir = makeRAMDir(ramDirs())
+		}
+		if domDir != "" {
+			defer os.RemoveAll(domDir)
+		} else {
+			domDir = filepath.Join(discoveryDir, "mcp-dom")
+		}
 		mcpSrv = mcp.NewServer(mcp.ServerConfig{
 			Browser:           browser,
 			Control:           ctrlClient,
@@ -264,7 +273,7 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 			BaseURL:           baseURL,
 			AllowUploadDirs:   opts.MCPAllowUploadDir,
 			DownloadDir:       opts.MCPDownloadDir,
-			DOMMirrorDir:      filepath.Join(discoveryDir, "mcp-dom"),
+			DOMMirrorDir:      domDir,
 			IsolatedByDefault: opts.MCPIsolated,
 			Spoofed:           spec.ConfigJSON != "",
 			Quotas: session.Quotas{

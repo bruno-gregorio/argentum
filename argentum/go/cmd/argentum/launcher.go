@@ -41,6 +41,7 @@ type LauncherOptions struct {
 	MCPMaxTotalTabs   int
 	MCPStdio          bool
 	MCPIsolated       bool
+	MCPDOMOnDisk      bool
 	NewInstance       bool
 	MCPAgentID        string
 	MCPSessionKey     string
@@ -140,6 +141,8 @@ func ParseFlags(args []string) (LauncherOptions, []string, error) {
 			opts.MCPStdio = true
 		case arg == "--mcp-isolated":
 			opts.MCPIsolated = true
+		case arg == "--mcp-dom-on-disk":
+			opts.MCPDOMOnDisk = true
 		case arg == "--new-instance":
 			opts.NewInstance = true
 		case arg == "--mcp-port" || strings.HasPrefix(arg, "--mcp-port="):

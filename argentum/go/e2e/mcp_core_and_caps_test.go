@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -99,10 +98,6 @@ func TestMCP_CoreSnapshotNetworkStorageDevtoolsPDF(t *testing.T) {
 	mustCallToolJSON(t, ctx, c, "dom_mirror", map[string]any{"tab_id": tab.ID, "live": true}, &mirrorOut)
 	if !mirrorOut.ReadOnly || mirrorOut.Refs == 0 {
 		t.Fatalf("unexpected dom_mirror result: %+v", mirrorOut)
-	}
-	wantPrefix := filepath.Join(inst.UserDataDir, "mcp-dom")
-	if !strings.HasPrefix(mirrorOut.Path, wantPrefix) {
-		t.Fatalf("mirror path %q not under %q", mirrorOut.Path, wantPrefix)
 	}
 	st, err := os.Stat(mirrorOut.Path)
 	if err != nil {
