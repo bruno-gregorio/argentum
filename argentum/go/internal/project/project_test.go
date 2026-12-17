@@ -140,6 +140,37 @@ func TestSpoofing(t *testing.T) {
 	}
 }
 
+func TestSettingsID(t *testing.T) {
+	root := filepath.Dir(isolate(t))
+	id := func(file, content string) string {
+		t.Helper()
+		c, err := Parse(write(t, filepath.Join(root, file), content))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := c.SettingsID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	base := id("a/argentum.yaml", "name: app\nscreen: {width: 800, height: 600}\nspoof: {overrides: {seed: 1234567890123456789, locale: pt-BR}}")
+	same := id("b/argentum.json", `{"name":"app","description":"x","startUrls":["a.example"],
+		"spoof":{"overrides":{"locale":"pt-BR", "seed":1234567890123456789}},"screen":{"height":600,"width":800,"scale":1}}`)
+	if same != base {
+		t.Error("the same settings must match across files and formats")
+	}
+	for _, other := range []string{
+		"name: app\nscreen: {width: 801, height: 600}\nspoof: {overrides: {seed: 1234567890123456789, locale: pt-BR}}",
+		"name: app\nscreen: {width: 800, height: 600}\nspoof: {overrides: {seed: 1234567890123456788, locale: pt-BR}}",
+		"name: app\nproxy: http://p:1",
+	} {
+		if id("c/argentum.yaml", other) == base {
+			t.Errorf("different settings must not match: %s", other)
+		}
+	}
+}
+
 func TestDiscover(t *testing.T) {
 	root := filepath.Dir(isolate(t))
 	repo := filepath.Join(root, "repo")

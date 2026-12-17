@@ -4,6 +4,8 @@ package project
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -289,6 +291,29 @@ func (c *Config) Args() []string {
 	addInt("--mcp-max-tabs-per-agent", c.MCP.MaxTabsPerAgent)
 	addInt("--mcp-max-total-tabs", c.MCP.MaxTotalTabs)
 	return append(args, c.Flags...)
+}
+
+// SettingsID identifies the settings a running browser was started with. Two files with the same
+// settings have the same ID. The name, description, and start pages do not count.
+func (c *Config) SettingsID() (string, error) {
+	s := *c
+	s.Name, s.Description, s.StartURLs = "", "", nil
+	data, err := json.Marshal(s)
+	if err != nil {
+		return "", err
+	}
+	// Decoding and encoding again puts the keys of overrides in order.
+	var doc any
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&doc); err != nil {
+		return "", err
+	}
+	if data, err = json.Marshal(doc); err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // ApplyTo writes the config's screen and overrides onto a generated fingerprint.

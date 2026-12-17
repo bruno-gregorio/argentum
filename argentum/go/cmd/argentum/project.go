@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -130,14 +129,20 @@ func lockProject(p *project.Config) (*os.File, mcp.DiscoveryInfo, error) {
 	}
 }
 
-// checkRunning rejects a running instance that cannot do what was asked, and mentions when it was
-// started by another project with the same name, whose settings then apply.
-func checkRunning(info mcp.DiscoveryInfo, opts LauncherOptions, log io.Writer) error {
-	if opts.Headed && info.Headless {
-		return fmt.Errorf("project %q is already running without a window; stop process %d first", opts.Project.Name, info.PID)
+// checkRunning rejects a running instance that cannot do what was asked. Chromium allows one browser
+// per data folder, so other settings need that browser to close first.
+func checkRunning(info mcp.DiscoveryInfo, opts LauncherOptions) error {
+	p := opts.Project
+	id, err := p.SettingsID()
+	if err != nil {
+		return err
 	}
-	if info.ConfigFile != opts.Project.Path {
-		_, _ = fmt.Fprintf(log, "argentum: joining project %q, already running with the settings from %s\n", opts.Project.Name, info.ConfigFile)
+	if info.SettingsID != id {
+		return fmt.Errorf("%q is already running with different settings, from %s; use another name in %s, or stop process %d first",
+			p.Name, info.ConfigFile, p.Path, info.PID)
+	}
+	if opts.Headed && info.Headless {
+		return fmt.Errorf("project %q is already running without a window; stop process %d first", p.Name, info.PID)
 	}
 	return nil
 }
@@ -180,7 +185,7 @@ func ensureProjectForStdio(exePath string, rawArgs []string, opts LauncherOption
 			return "", err
 		}
 	}
-	if err := checkRunning(info, opts, os.Stderr); err != nil {
+	if err := checkRunning(info, opts); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("http://127.0.0.1:%d/mcp", info.Port), nil
