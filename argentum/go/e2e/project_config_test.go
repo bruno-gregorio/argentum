@@ -151,8 +151,14 @@ func TestProjectConfig(t *testing.T) {
 		t.Fatalf("--headed on a headless instance: %v", err)
 	}
 
-	// Projects with the same name share one browser and its logins.
-	sibling := newProject(t, "project-a", "")
+	// The same name with other settings is an error, which must not disturb the running browser.
+	other := newProject(t, "project-a", "screen: {width: 800, height: 600}\n")
+	if _, err := other.stdio(ctx); err == nil || !strings.Contains(err.Error(), "already running with different settings") {
+		t.Fatalf("same name, other settings: %v", err)
+	}
+
+	// With the same settings, projects share one browser and its logins.
+	sibling := newProject(t, "project-a", "screen: {width: 1366, height: 768, scale: 2}\n")
 	instS := sibling.start(ctx)
 	if instS.Discovery.PID != instA.Discovery.PID {
 		t.Fatalf("same name, different instances: %+v, %+v", instS.Discovery, instA.Discovery)

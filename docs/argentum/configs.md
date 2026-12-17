@@ -60,7 +60,7 @@ flags:
 - Unknown settings are errors.
 - Relative paths start at the file's folder, and `~` is the home folder.
 - `--user-data-dir` and `--new-instance` turn off the automatic search, and cannot be combined with `--config`.
-- One browser runs per `name`. Later launches and MCP clients join it, and the settings of the file that started it apply until it closes.
+- One browser runs per `name`. Later launches and MCP clients join it if their settings are the same. With different settings they fail until it closes, including after editing the file.
 
 ## Security
 

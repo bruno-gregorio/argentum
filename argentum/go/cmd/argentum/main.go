@@ -188,7 +188,7 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 	if p := opts.Project; p != nil {
 		lock, running, err := lockProject(p)
 		if err == nil && lock == nil {
-			if err = checkRunning(running, opts, os.Stderr); err == nil {
+			if err = checkRunning(running, opts); err == nil {
 				return handOffToRunning(running.Port, chromeArgs, os.Stderr)
 			}
 		}
@@ -233,9 +233,14 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 		}
 	}
 
-	configFile := ""
-	if opts.Project != nil {
-		configFile = opts.Project.Path
+	var configFile, settingsID string
+	if p := opts.Project; p != nil {
+		configFile = p.Path
+		var err error
+		if settingsID, err = p.SettingsID(); err != nil {
+			fmt.Fprintf(os.Stderr, "argentum: %v\n", err)
+			return 1
+		}
 	}
 	discoveryDir := resolveDiscoveryDir(opts)
 	_ = os.MkdirAll(discoveryDir, 0o755)
@@ -339,6 +344,7 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 			ControlSocket: controlSocket,
 			Headless:      hasSwitch(chromeArgs, "headless"),
 			ConfigFile:    configFile,
+			SettingsID:    settingsID,
 			StartedAt:     time.Now().UTC(),
 		})
 		fmt.Fprintf(os.Stderr, "argentum: MCP server listening on %s\n", mcpURL)
