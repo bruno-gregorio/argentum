@@ -64,6 +64,24 @@ type DownloadRecord struct {
 	TotalBytes        int64     `json:"total_bytes"`
 	ReceivedBytes     int64     `json:"received_bytes"`
 	UpdatedAt         time.Time `json:"updated_at"`
+
+	BrowserContextID string           `json:"-"`
+	Settings         DownloadSettings `json:"-"` // As they were when the download began.
+}
+
+// DownloadMode says what to do with an agent's downloads.
+type DownloadMode string
+
+const (
+	DownloadAllow        DownloadMode = "allow"        // Save with the suggested file name.
+	DownloadAllowAndName DownloadMode = "allowAndName" // Save with the download ID as the file name.
+	DownloadDeny         DownloadMode = "deny"
+)
+
+// DownloadSettings are an agent's download mode and directory.
+type DownloadSettings struct {
+	Mode DownloadMode `json:"mode"`
+	Dir  string       `json:"dir"`
 }
 
 // PolicyConfig stores per-category handling policies.
@@ -101,6 +119,8 @@ type Broker struct {
 	policies PolicyConfig
 	dialogs  map[string]Policy // agentID -> its own dialog policy
 
+	downloadSettings map[string]DownloadSettings // agentID -> its own settings, "" -> the default
+
 	pending   map[string]*Event          // eventID -> pending Event
 	downloads map[string]*DownloadRecord // download GUID/ID -> record
 	subs      map[int64]*subscriber
@@ -125,11 +145,12 @@ func NewBroker(cfg PolicyConfig) *Broker {
 		cfg.Auth = PolicyPauseAndNotify
 	}
 	return &Broker{
-		policies:  cfg,
-		dialogs:   make(map[string]Policy),
-		pending:   make(map[string]*Event),
-		downloads: make(map[string]*DownloadRecord),
-		subs:      make(map[int64]*subscriber),
+		policies:         cfg,
+		dialogs:          make(map[string]Policy),
+		downloadSettings: map[string]DownloadSettings{"": {Mode: DownloadAllowAndName, Dir: cfg.DownloadDir}},
+		pending:          make(map[string]*Event),
+		downloads:        make(map[string]*DownloadRecord),
+		subs:             make(map[int64]*subscriber),
 	}
 }
 
@@ -165,6 +186,30 @@ func (b *Broker) DialogPolicy(agentID string) Policy {
 		return p
 	}
 	return b.policies.Dialog
+}
+
+// SetDownloadSettings sets the download settings of one agent, or with agentID "" the default.
+func (b *Broker) SetDownloadSettings(agentID string, ds DownloadSettings) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.downloadSettings[agentID] = ds
+}
+
+// ResetDownloadSettings makes agentID use the default download settings again.
+func (b *Broker) ResetDownloadSettings(agentID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.downloadSettings, agentID)
+}
+
+// DownloadSettings returns agentID's own download settings, or the default.
+func (b *Broker) DownloadSettings(agentID string) DownloadSettings {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if ds, ok := b.downloadSettings[agentID]; ok {
+		return ds
+	}
+	return b.downloadSettings[""]
 }
 
 // Subscribe registers a non-blocking buffered channel for events matching agentID (and optional sessionKey).
@@ -335,6 +380,12 @@ func (b *Broker) UpsertDownload(rec DownloadRecord) DownloadRecord {
 		}
 		if rec.TotalBytes == 0 {
 			rec.TotalBytes = existing.TotalBytes
+		}
+		if rec.BrowserContextID == "" {
+			rec.BrowserContextID = existing.BrowserContextID
+		}
+		if rec.Settings == (DownloadSettings{}) {
+			rec.Settings = existing.Settings
 		}
 	}
 	cp := rec

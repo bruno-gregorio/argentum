@@ -1739,27 +1739,19 @@ func (s *Server) registerDialogAndTransferTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "files": paths}), nil
 	})
 
-	s.addTool("download_configure", "Configure browser download behavior and target directory.", map[string]any{
+	s.addTool("download_configure", "Set how this agent's downloads are saved: allow (with the suggested file name), allowAndName (with the download ID as the name; used if mode is omitted), deny, or default (the server's settings). dir is the target directory. An admin sets the default for agents without their own settings.", map[string]any{
 		"type":       "object",
-		"properties": map[string]any{"mode": map[string]any{"type": "string"}, "dir": map[string]any{"type": "string"}},
+		"properties": map[string]any{"mode": map[string]any{"type": "string", "enum": []string{"allow", "allowAndName", "deny", "default"}}, "dir": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
-		dir := argStr(args, "dir")
-		if dir != "" {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return ToolCallResult{}, err
-			}
-			s.downloadDir = dir
+		agent := ms.AgentID
+		if ms.IsAdmin {
+			agent = ""
 		}
-		mode := argStr(args, "mode")
-		if mode == "" {
-			mode = "allowAndName"
+		settings, err := s.configureDownloads(agent, argStr(args, "mode"), argStr(args, "dir"))
+		if err != nil {
+			return ToolCallResult{}, err
 		}
-		if s.browser != nil {
-			if err := s.sessions.SetDownloadBehavior(ctx, mode, s.downloadDir); err != nil {
-				return ToolCallResult{}, err
-			}
-		}
-		return jsonResult(map[string]any{"mode": mode, "dir": s.downloadDir}), nil
+		return jsonResult(settings), nil
 	})
 
 	s.addTool("download_list", "List downloads tracked for the current agent.", map[string]any{
@@ -1788,40 +1780,26 @@ func (s *Server) registerDialogAndTransferTools() {
 		action := strings.ToLower(strings.TrimSpace(argStr(args, "action")))
 		switch action {
 		case "cancel":
-			if s.browser != nil {
-				_, _ = s.browser.Send(ctx, "", "Browser.cancelDownload", map[string]any{"guid": did})
+			if rec.State == "completed" {
+				return ToolCallResult{}, fmt.Errorf("download %q is already completed", did)
+			}
+			if err := s.cancelDownload(ctx, rec); err != nil {
+				return ToolCallResult{}, err
 			}
 			rec.State = "canceled"
 			rec = s.events.UpsertDownload(rec)
 		case "accept", "save_as":
 			if saveAs := argStr(args, "save_as_filename"); saveAs != "" {
+				if rec.State != "completed" {
+					return ToolCallResult{}, fmt.Errorf("download %q is not completed (%s)", did, rec.State)
+				}
 				dst := saveAs
-				if !filepath.IsAbs(dst) && s.downloadDir != "" {
-					dst = filepath.Join(s.downloadDir, filepath.Base(saveAs))
+				if dir := s.events.DownloadSettings(rec.AgentID).Dir; !filepath.IsAbs(dst) && dir != "" {
+					dst = filepath.Join(dir, filepath.Base(saveAs))
 				}
-				src := rec.SavePath
-				if src == "" && s.downloadDir != "" {
-					src = filepath.Join(s.downloadDir, did)
-				}
-				if _, err := os.Stat(src); err != nil && s.downloadDir != "" {
-					alt := filepath.Join(s.downloadDir, did)
-					if _, err2 := os.Stat(alt); err2 == nil {
-						src = alt
-					}
-				}
-				if src != "" && dst != src {
-					if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				if dst != rec.SavePath {
+					if err := moveFile(rec.SavePath, dst); err != nil {
 						return ToolCallResult{}, err
-					}
-					if err := os.Rename(src, dst); err != nil {
-						b, rerr := os.ReadFile(src)
-						if rerr != nil {
-							return ToolCallResult{}, err
-						}
-						if werr := os.WriteFile(dst, b, 0o644); werr != nil {
-							return ToolCallResult{}, werr
-						}
-						_ = os.Remove(src)
 					}
 					rec.SavePath = dst
 					rec = s.events.UpsertDownload(rec)

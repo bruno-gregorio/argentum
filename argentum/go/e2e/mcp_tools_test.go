@@ -30,8 +30,8 @@ addEventListener("mousemove", e => { window.mouse = e.clientX + "," + e.clientY;
 const take = () => ev.splice(0).join(" ");
 </script>`
 
-// newToolsFixture serves toolsPage at / and /two, a frame page, and a download that stalls at /slow.
-func newToolsFixture(t *testing.T, extraArgs ...string) (*promptsFixture, string) {
+// serveTools serves toolsPage at / and /two, a frame page, and a download that stalls at /slow.
+func serveTools(t *testing.T) string {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
@@ -58,12 +58,18 @@ func newToolsFixture(t *testing.T, extraArgs ...string) (*promptsFixture, string
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func newToolsFixture(t *testing.T, extraArgs ...string) (*promptsFixture, string) {
+	t.Helper()
+	url := serveTools(t)
 	inst := launchArgentumWithMCP(t, mcpLaunchConfig{
 		WaitForMCP: true, Headless: true, ExtraArgs: append([]string{"--window-size=1200,900"}, extraArgs...),
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)
-	return openTab(t, ctx, inst, "agent-tools", srv.URL+"/"), srv.URL
+	return openTab(t, ctx, inst, "agent-tools", url+"/"), url
 }
 
 func TestMCP_HistoryAndStorage(t *testing.T) {
