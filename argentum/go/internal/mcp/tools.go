@@ -126,6 +126,23 @@ func (s *Server) resolveTab(ctx context.Context, ms *mcpSession, args map[string
 	return s.sessions.CreateTab(ctx, ms.AgentID, ms.SessionKey, "about:blank")
 }
 
+// checkSelector returns an error for a CSS selector that the page cannot parse.
+func (s *Server) checkSelector(ctx context.Context, tab *session.Tab, selector string) error {
+	if selector == "" || s.browser == nil {
+		return nil
+	}
+	sel, _ := json.Marshal(selector)
+	raw, err := s.evalIsolated(ctx, tab, fmt.Sprintf(`(() => { try { document.createDocumentFragment().querySelector(%s); return ""; } catch (e) { return e.message; } })()`, sel))
+	if err != nil {
+		return err
+	}
+	var msg string
+	if json.Unmarshal(raw, &msg) == nil && msg != "" {
+		return fmt.Errorf("invalid selector %q: %s", selector, msg)
+	}
+	return nil
+}
+
 func (s *Server) tabViewport(ctx context.Context, tab *session.Tab) (float64, float64) {
 	if s.browser == nil {
 		return 1280, 720
@@ -709,6 +726,9 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
 		txt := argStr(args, "text")
 		sel := argStr(args, "selector")
+		if err := s.checkSelector(ctx, tab, sel); err != nil {
+			return ToolCallResult{}, err
+		}
 		for {
 			var expr string
 			if sel != "" {
@@ -832,6 +852,9 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		limit, _ := argInt(args, "limit")
 		if limit <= 0 {
 			limit = 20
+		}
+		if err := s.checkSelector(ctx, tab, argStr(args, "selector")); err != nil {
+			return ToolCallResult{}, err
 		}
 		selJSON, _ := json.Marshal(argStr(args, "selector"))
 		expr := fmt.Sprintf(`JSON.stringify(Array.from(document.querySelectorAll(%s)).slice(0,%d).map(el => {
