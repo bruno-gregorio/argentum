@@ -55,12 +55,15 @@
    }
  
   private:
-@@ -281,51 +295,59 @@
+@@ -281,51 +295,62 @@
    // the pending termination exception.
    if (isolate->IsExecutionTerminating()) return nullptr;
    v8::HandleScope handles(isolate);
 +  v8::TryCatch outer_try_catch(isolate);
    v8::Local<v8::Context> context = inspectedContext->context();
++  // Runtime.enable replays stored messages while no context is entered, and
++  // SideEffectCheckScope needs one.
++  v8::Context::Scope context_scope(context);
  
    auto args =
        std::make_unique<protocol::Array<protocol::Runtime::RemoteObject>>();
