@@ -2496,7 +2496,7 @@ func (s *Server) registerOptionalCapTools() {
 	})
 
 	// devtools
-	s.addTool("console_messages", "Read browser console/log messages captured for a tab.", map[string]any{
+	s.addTool("console_messages", "Read a tab's console messages, uncaught errors, and browser log. Capture starts with the first call, which also returns what Chromium still remembers of the current page.", map[string]any{
 		"type": "object", "properties": map[string]any{"tab_id": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tab, err := s.resolveTab(ctx, ms, args)
@@ -2510,6 +2510,7 @@ func (s *Server) registerOptionalCapTools() {
 			rt.mu.Unlock()
 			for _, id := range s.tabSessions(tab) {
 				_ = s.sendFrame(ctx, id, "Log.enable", nil, nil)
+				_ = s.sendFrame(ctx, id, "Runtime.enable", nil, nil)
 			}
 			rt.mu.Lock()
 		}

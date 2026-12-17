@@ -111,6 +111,7 @@ func (s *Server) prepareFrame(tab *session.Tab, sessionID string) {
 	}
 	if console {
 		send("Log.enable", nil)
+		send("Runtime.enable", nil)
 	}
 	s.scheduleDOMMirrorSync(tab)
 }

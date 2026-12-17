@@ -717,18 +717,7 @@ func (s *Server) handleCDPEvent(method, sessionID string, params json.RawMessage
 			} `json:"entry"`
 		}
 		if json.Unmarshal(params, &p) == nil {
-			rt := s.runtimeFor(tab.ID)
-			rt.mu.Lock()
-			rt.consoleLogs = append(rt.consoleLogs, consoleEntry{
-				Level:     p.Entry.Level,
-				Text:      p.Entry.Text,
-				Source:    p.Entry.Source,
-				Timestamp: time.Now().UTC(),
-			})
-			if len(rt.consoleLogs) > 256 {
-				rt.consoleLogs = rt.consoleLogs[len(rt.consoleLogs)-256:]
-			}
-			rt.mu.Unlock()
+			s.logConsole(tab.ID, p.Entry.Level, p.Entry.Text, p.Entry.Source)
 		}
 
 	case "Runtime.consoleAPICalled":
@@ -751,18 +740,30 @@ func (s *Server) handleCDPEvent(method, sessionID string, params json.RawMessage
 					parts = append(parts, a.Description)
 				}
 			}
-			rt := s.runtimeFor(tab.ID)
-			rt.mu.Lock()
-			rt.consoleLogs = append(rt.consoleLogs, consoleEntry{
-				Level:     p.Type,
-				Text:      strings.Join(parts, " "),
-				Source:    "console-api",
-				Timestamp: time.Now().UTC(),
-			})
-			if len(rt.consoleLogs) > 256 {
-				rt.consoleLogs = rt.consoleLogs[len(rt.consoleLogs)-256:]
+			s.logConsole(tab.ID, p.Type, strings.Join(parts, " "), "console-api")
+		}
+
+	case "Runtime.exceptionThrown":
+		if !hasTab {
+			return
+		}
+		var p struct {
+			Details struct {
+				Text      string `json:"text"`
+				Exception struct {
+					Value       any    `json:"value"`
+					Description string `json:"description"`
+				} `json:"exception"`
+			} `json:"exceptionDetails"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			text := p.Details.Text
+			if d := p.Details.Exception.Description; d != "" {
+				text += " " + d
+			} else if v := p.Details.Exception.Value; v != nil {
+				text += " " + fmt.Sprint(v)
 			}
-			rt.mu.Unlock()
+			s.logConsole(tab.ID, "error", text, "exception")
 		}
 
 	case "Tracing.dataCollected":
@@ -784,6 +785,16 @@ func (s *Server) handleCDPEvent(method, sessionID string, params json.RawMessage
 			rt.tracingDone = nil
 		}
 		rt.mu.Unlock()
+	}
+}
+
+func (s *Server) logConsole(tabID, level, text, source string) {
+	rt := s.runtimeFor(tabID)
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.consoleLogs = append(rt.consoleLogs, consoleEntry{Level: level, Text: text, Source: source, Timestamp: time.Now().UTC()})
+	if len(rt.consoleLogs) > 256 {
+		rt.consoleLogs = rt.consoleLogs[len(rt.consoleLogs)-256:]
 	}
 }
 
