@@ -54,3 +54,11 @@ func TestMCP_EmptyListsAreLists(t *testing.T) {
 		t.Errorf("session_list with an empty session: %v %+v", err, res.Content)
 	}
 }
+
+func TestMCP_SnapshotMarksSelectedOption(t *testing.T) {
+	_, f := smallFixesTab(t)
+	snap, _ := f.call("page_snapshot", nil)["snapshot"].(string)
+	if !strings.Contains(snap, `"two" selected`) || strings.Contains(snap, `"one" selected`) {
+		t.Errorf("snapshot does not mark the selected option:\n%s", snap)
+	}
+}

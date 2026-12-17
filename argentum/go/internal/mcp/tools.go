@@ -757,7 +757,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		}
 	})
 
-	s.addTool("page_snapshot", "List the page's content as an accessibility tree, with a ref for each element to use in other tools. Checked boxes and radio buttons end with checked, or checked=mixed. Replaces the refs of the tab's previous snapshot. The content of each iframe is indented below it.", map[string]any{
+	s.addTool("page_snapshot", "List the page's content as an accessibility tree, with a ref for each element to use in other tools. Checked boxes and radio buttons end with checked, or checked=mixed, and selected options and tabs with selected. Replaces the refs of the tab's previous snapshot. The content of each iframe is indented below it.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "include_boxes": map[string]any{"type": "boolean"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {

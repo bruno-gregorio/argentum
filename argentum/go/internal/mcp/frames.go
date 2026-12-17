@@ -758,6 +758,9 @@ func (s *Server) snapshot(ctx context.Context, tab *session.Tab, boxes bool) ([]
 						state = " checked=mixed"
 					}
 				}
+				if p.Name == "selected" && fmt.Sprint(p.Value.Value) == "true" {
+					state = " selected"
+				}
 			}
 			if n.BackendDOMNodeID > 0 {
 				ref := fmt.Sprintf("e%d", len(refs)+1)
