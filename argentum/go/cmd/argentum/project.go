@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -133,6 +134,44 @@ func withProjectScreen(args []string, p *project.Config, spoofed *config.MaskCon
 	info := fmt.Sprintf("--screen-info={%dx%d devicePixelRatio=%g workAreaBottom=%d}",
 		physical(w), physical(h), scale, physical(taskbar))
 	return append([]string{info}, args...)
+}
+
+// withExtensions loads the extensions that the user's extensions file and the project turn on, next to
+// any from --load-extension. Chromium only reads the last --load-extension, so there must be one.
+func withExtensions(args []string, p *project.Config) ([]string, error) {
+	if hasSwitch(args, "type", "version", "product-version", "help") {
+		return args, nil
+	}
+	var paths []string
+	if p != nil {
+		paths = slices.Clone(p.LoadExtensions)
+	} else {
+		var err error
+		if paths, err = project.EnabledExtensions(nil); err != nil {
+			return nil, err
+		}
+	}
+	if len(paths) == 0 {
+		return args, nil
+	}
+	var rest []string
+	for i, arg := range args {
+		if arg == "--" {
+			rest = append(rest, args[i:]...)
+			break
+		}
+		typed, ok := strings.CutPrefix(arg, "--load-extension=")
+		if !ok {
+			rest = append(rest, arg)
+			continue
+		}
+		for _, path := range strings.Split(typed, ",") {
+			if path != "" && !slices.Contains(paths, path) {
+				paths = append(paths, path)
+			}
+		}
+	}
+	return append([]string{"--load-extension=" + strings.Join(paths, ",")}, rest...), nil
 }
 
 // withStartURLs opens the project's pages when the command line names none.

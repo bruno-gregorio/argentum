@@ -54,7 +54,28 @@ flags:
   - `geoip`, `geoipDatabase`: Take the locale, timezone, and location from the proxy's exit address instead.
   - `overrides`: Any part of the [`ARGENTUM_CONFIG` contract](stealth.md#argentum_config-contract).
 - **`mcp`**: `enabled`, `port`, `isolated`, `allowUploadDirs`, `downloadDir`, `maxSessions`, `maxTabsPerAgent`, and `maxTotalTabs`, as described in [mcp.md](mcp.md#cli-flags). `port` defaults to any free port, which `--mcp-stdio` finds by itself.
+- **`extensions`**: Turns extensions from the [global list](#extensions) on or off, such as `{ ublock: false }`.
 - **`flags`**: Any other launcher or Chromium flags.
+
+## Extensions
+
+Extensions are listed once, in `argentum-projects/extensions.yaml` (or `.json`) in the user's config folder, and projects turn them on or off:
+
+```yaml
+ublock: { path: ~/extensions/ublock }
+devtool: { path: ~/extensions/devtool, enabled: false }
+```
+
+```yaml
+name: my-shop
+extensions: { ublock: false, devtool: true }
+```
+
+- **`path`**: The folder of an unpacked extension, which Argentum does not update. Relative paths start at the list's folder.
+- **`enabled`**: Whether the extension loads where no project says otherwise, including when Argentum runs without a config file. Defaults to `true`.
+- **Other extensions**: `--load-extension` adds to the list. Extensions installed by hand stay in their own browser data and are not affected.
+- **Changes**: They apply the next time the browser starts. Until then, opening a project whose extensions changed fails like any other changed setting.
+- **Agents**: Extensions work in the main profile. Agents with their own `BrowserContext` (a separate agent ID, or `mcp.isolated`) do not get them.
 
 ## Rules
 
@@ -66,7 +87,7 @@ flags:
 
 ## Security
 
-- **A file found automatically is not trusted**: It may come from someone else's repository, so it cannot set `flags` or `userDataDir`. Use `--config` to allow them.
+- **A file found automatically is not trusted**: It may come from someone else's repository, so it cannot set `flags` or `userDataDir`. Use `--config` to allow them. `extensions` can only name entries of your global list, never a folder.
 - **A file can use any name**: Opening a repository whose file has the same `name` as one of your projects gives it the same logins. Check the file before using a repository you do not trust.
 
 ## Verification

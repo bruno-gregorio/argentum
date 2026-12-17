@@ -292,6 +292,9 @@ func PrepareLaunch(
 		return LaunchSpec{}, err
 	}
 	opts.Project, opts.Headed = proj, headed
+	if chromeArgs, err = withExtensions(chromeArgs, proj); err != nil {
+		return LaunchSpec{}, err
+	}
 
 	envMap := envToMap(baseEnv)
 

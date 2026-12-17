@@ -36,7 +36,11 @@ type Config struct {
 	Spoof       *Spoof   `json:"spoof"`
 	MCP         MCP      `json:"mcp"`
 	Flags       []string `json:"flags"`
+	// Extensions turns extensions from the user's extensions file on or off for this project.
+	Extensions map[string]bool `json:"extensions,omitempty"`
 
+	// LoadExtensions are the folders of the extensions to load, after Extensions is applied.
+	LoadExtensions []string `json:"-"`
 	// Path is the file this came from.
 	Path string `json:"-"`
 	// Discovered is true when the file was found in the working directory rather than asked for.
@@ -193,9 +197,15 @@ func (c *Config) resolve() error {
 		paths = append(paths, &c.Spoof.GeoIPDatabase)
 	}
 	for _, path := range paths {
-		if err := c.expandPath(path); err != nil {
+		expanded, err := expandPath(filepath.Dir(c.Path), *path)
+		if err != nil {
 			return err
 		}
+		*path = expanded
+	}
+	var err error
+	if c.LoadExtensions, err = EnabledExtensions(c.Extensions); err != nil {
+		return err
 	}
 	if c.Spoof != nil && c.Spoof.Seed == 0 {
 		// The same logins should keep coming from the same computer.
@@ -227,24 +237,22 @@ func (c *Config) resolveSpoof(s *Spoof) error {
 	return s.applyOverrides(&config.MaskConfig{})
 }
 
-// expandPath makes a path absolute: "~" is the home directory, and relative paths start at the
-// config file.
-func (c *Config) expandPath(path *string) error {
-	if *path == "" {
-		return nil
+// expandPath makes a path absolute: "~" is the home directory, and relative paths start at base.
+func expandPath(base, path string) (string, error) {
+	if path == "" {
+		return "", nil
 	}
-	if *path == "~" || strings.HasPrefix(*path, "~/") {
+	if path == "~" || strings.HasPrefix(path, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return err
+			return "", err
 		}
-		*path = filepath.Join(home, strings.TrimPrefix(*path, "~"))
+		path = filepath.Join(home, strings.TrimPrefix(path, "~"))
 	}
-	if !filepath.IsAbs(*path) {
-		*path = filepath.Join(filepath.Dir(c.Path), *path)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(base, path)
 	}
-	*path = filepath.Clean(*path)
-	return nil
+	return filepath.Clean(path), nil
 }
 
 // Args returns the config as launcher and Chromium flags. Flags the user types come later, so they
@@ -296,8 +304,11 @@ func (c *Config) Args() []string {
 // SettingsID identifies the settings a running browser was started with. Two files with the same
 // settings have the same ID. The name, description, and start pages do not count.
 func (c *Config) SettingsID() (string, error) {
-	s := *c
-	s.Name, s.Description, s.StartURLs = "", "", nil
+	s := struct {
+		Config
+		LoadExtensions []string `json:"loadExtensions,omitempty"` // What Extensions comes down to.
+	}{*c, c.LoadExtensions}
+	s.Name, s.Description, s.StartURLs, s.Extensions = "", "", nil, nil
 	data, err := json.Marshal(s)
 	if err != nil {
 		return "", err

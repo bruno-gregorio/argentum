@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/bruno-gregorio/argentum/argentum/go/internal/config"
+	"github.com/bruno-gregorio/argentum/argentum/go/internal/project"
 )
 
 func TestProjectConfigBecomesFlags(t *testing.T) {
@@ -85,6 +86,38 @@ func TestProjectConfigBecomesFlags(t *testing.T) {
 	}
 	if _, _, _, err := applyProject([]string{"--config=" + dir, "--user-data-dir=/other"}, ""); err == nil {
 		t.Error("--config with --user-data-dir must fail")
+	}
+}
+
+// TestMain keeps the user's own extensions file out of the tests.
+func TestMain(m *testing.M) {
+	tmp, err := os.MkdirTemp("", "argentum-config-*")
+	if err != nil {
+		panic(err)
+	}
+	for _, env := range []string{"XDG_CONFIG_HOME", "AppData", "HOME"} {
+		_ = os.Setenv(env, tmp)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(tmp)
+	os.Exit(code)
+}
+
+func TestWithExtensions(t *testing.T) {
+	p := &project.Config{LoadExtensions: []string{"/a", "/b"}}
+	for _, c := range []struct {
+		p          *project.Config
+		args, want []string
+	}{
+		{p, []string{"--x", "url"}, []string{"--load-extension=/a,/b", "--x", "url"}},
+		{p, []string{"--load-extension=/b,/c", "--x", "--", "--load-extension=/d"}, []string{"--load-extension=/a,/b,/c", "--x", "--", "--load-extension=/d"}},
+		{&project.Config{}, []string{"--load-extension=/c"}, []string{"--load-extension=/c"}},
+		{nil, []string{"--x"}, []string{"--x"}},
+		{p, []string{"--version"}, []string{"--version"}},
+	} {
+		if got, err := withExtensions(c.args, c.p); err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("withExtensions(%q) = %q, %v, want %q", c.args, got, err, c.want)
+		}
 	}
 }
 
