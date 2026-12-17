@@ -377,10 +377,9 @@ func TestStealth_AppImageSmoke(t *testing.T) {
 		t.Fatalf("marshal profile: %v", err)
 	}
 
-	env := []string{
-		"APPIMAGE_EXTRACT_AND_RUN=1",
-		"ARGENTUM_CONFIG=" + raw,
-	}
+	// The extracted AppImage takes 900 MB, and stays behind when the browser is stopped.
+	extract := []string{"APPIMAGE_EXTRACT_AND_RUN=1", "TMPDIR=" + t.TempDir()}
+	env := append([]string{"ARGENTUM_CONFIG=" + raw}, extract...)
 	// Any free port: the AppImage may already be running on the default one.
 	browser := launchBinaryWithArgs(t, appImage, env, []string{"--mcp-port=0"}, true, 45*time.Second)
 
@@ -402,7 +401,7 @@ func TestStealth_AppImageSmoke(t *testing.T) {
 		genBrowser := launchBinaryWithArgs(
 			t,
 			appImage,
-			[]string{"APPIMAGE_EXTRACT_AND_RUN=1"},
+			extract,
 			[]string{"--mcp-port=0", "--argentum-profile", "--argentum-os=windows", "--argentum-seed=133742"},
 			true,
 			45*time.Second,
