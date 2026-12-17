@@ -1,6 +1,7 @@
 package project
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -65,6 +66,20 @@ func TestExtensions(t *testing.T) {
 		if _, err := Discover(filepath.Dir(file)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: error %v, want one about %q", settings, err, want)
 		}
+	}
+	if err := os.Remove(global); err != nil {
+		t.Fatal(err)
+	}
+	asJSON := write(t, filepath.Join(dir, "extensions.json"), `{"on": {"path": "~/on"}, "off": {"path": "off", "enabled": false}}`)
+	if got, err := EnabledExtensions(map[string]bool{"off": true}); err != nil || !slices.Equal(got, []string{off, on}) {
+		t.Errorf("extensions.json: %q, %v", got, err)
+	}
+	write(t, global, "{}")
+	if _, err := EnabledExtensions(nil); err == nil || !strings.Contains(err.Error(), "only one") {
+		t.Errorf("two global files: %v", err)
+	}
+	if err := os.Remove(asJSON); err != nil {
+		t.Fatal(err)
 	}
 	for content, want := range map[string]string{
 		"on: {enabled: true}":      "needs a path",
