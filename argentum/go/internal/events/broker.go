@@ -99,6 +99,7 @@ type Broker struct {
 	mu       sync.RWMutex
 	nextID   atomic.Int64
 	policies PolicyConfig
+	dialogs  map[string]Policy // agentID -> its own dialog policy
 
 	pending   map[string]*Event          // eventID -> pending Event
 	downloads map[string]*DownloadRecord // download GUID/ID -> record
@@ -125,6 +126,7 @@ func NewBroker(cfg PolicyConfig) *Broker {
 	}
 	return &Broker{
 		policies:  cfg,
+		dialogs:   make(map[string]Policy),
 		pending:   make(map[string]*Event),
 		downloads: make(map[string]*DownloadRecord),
 		subs:      make(map[int64]*subscriber),
@@ -146,6 +148,23 @@ func (b *Broker) SetPolicies(fn func(*PolicyConfig)) PolicyConfig {
 		fn(&b.policies)
 	}
 	return b.policies
+}
+
+// SetDialogPolicy sets the dialog policy for one agent's tabs.
+func (b *Broker) SetDialogPolicy(agentID string, p Policy) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.dialogs[agentID] = p
+}
+
+// DialogPolicy returns agentID's own dialog policy, or the default.
+func (b *Broker) DialogPolicy(agentID string) Policy {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if p, ok := b.dialogs[agentID]; ok {
+		return p
+	}
+	return b.policies.Dialog
 }
 
 // Subscribe registers a non-blocking buffered channel for events matching agentID (and optional sessionKey).
@@ -223,6 +242,17 @@ func (b *Broker) Resolve(eventID string) (Event, bool) {
 	out.Pending = false
 	out.Resolved = true
 	return out, true
+}
+
+// PendingByID returns a pending event without resolving it.
+func (b *Broker) PendingByID(eventID string) (Event, bool) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	ev, ok := b.pending[eventID]
+	if !ok {
+		return Event{}, false
+	}
+	return *ev, true
 }
 
 // LatestPending returns the newest pending event matching kind/tabID/agentID.

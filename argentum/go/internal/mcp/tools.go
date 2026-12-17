@@ -95,6 +95,19 @@ func argStrSlice(args map[string]any, key string) []string {
 	return out
 }
 
+// checkStreamAccess refuses streams of other agents' tabs. Unknown streams pass: their tools report them.
+func (s *Server) checkStreamAccess(ms *mcpSession, streamID string) error {
+	tabID, startedBy, ok := s.media.StreamOwner(streamID)
+	if !ok {
+		return nil
+	}
+	_, err := s.sessions.GetTabForAgent(tabID, ms.AgentID, ms.IsAdmin)
+	if errors.Is(err, session.ErrTabNotFound) && startedBy == ms.AgentID {
+		return nil
+	}
+	return err
+}
+
 func (s *Server) resolveTab(ctx context.Context, ms *mcpSession, args map[string]any) (*session.Tab, error) {
 	tabID := argStr(args, "tab_id")
 	if tabID != "" {
@@ -477,9 +490,11 @@ func (s *Server) registerSessionAndTabTools() {
 		"required":   []string{"tab_id"},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tid := argStr(args, "tab_id")
-		if tb, err := s.sessions.GetTabForAgent(tid, ms.AgentID, ms.IsAdmin); err == nil {
-			_, _ = s.input.ReleaseAllKeys(ctx, input.TabRef{TabID: tb.ID, TargetID: tb.TargetID, CDPSessionID: tb.SessionID})
+		tb, err := s.sessions.GetTabForAgent(tid, ms.AgentID, ms.IsAdmin)
+		if err != nil {
+			return ToolCallResult{}, err
 		}
+		_, _ = s.input.ReleaseAllKeys(ctx, input.TabRef{TabID: tb.ID, TargetID: tb.TargetID, CDPSessionID: tb.SessionID})
 		s.media.StopVideoForTab(tid)
 		s.media.StopAudioForTab(tid)
 		s.events.ClearTab(tid)
@@ -529,7 +544,7 @@ func (s *Server) registerSessionAndTabTools() {
 		if ttlMs <= 0 {
 			ttlMs = 30000
 		}
-		exp, err := s.sessions.LockTab(argStr(args, "tab_id"), ms.AgentID, time.Duration(ttlMs)*time.Millisecond)
+		exp, err := s.sessions.LockTab(argStr(args, "tab_id"), ms.AgentID, ms.IsAdmin, time.Duration(ttlMs)*time.Millisecond)
 		if err != nil {
 			return ToolCallResult{}, err
 		}
@@ -1566,13 +1581,23 @@ func (s *Server) registerInputTools() {
 }
 
 func (s *Server) registerDialogAndTransferTools() {
-	s.addTool("dialog_configure", "Set automatic policy for JS dialogs (pause_and_notify, auto_accept, auto_dismiss).", map[string]any{
+	s.addTool("dialog_configure", "Set automatic policy for JS dialogs (pause_and_notify, auto_accept, auto_dismiss) in this agent's tabs. An admin sets the default for agents without their own.", map[string]any{
 		"type":       "object",
-		"properties": map[string]any{"policy": map[string]any{"type": "string"}},
+		"properties": map[string]any{"policy": map[string]any{"type": "string", "enum": []string{string(events.PolicyPauseAndNotify), string(events.PolicyAutoAccept), string(events.PolicyAutoDismiss)}}},
 		"required":   []string{"policy"},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		p := events.Policy(argStr(args, "policy"))
-		cfg := s.events.SetPolicies(func(c *events.PolicyConfig) { c.Dialog = p })
+		switch p {
+		case events.PolicyPauseAndNotify, events.PolicyAutoAccept, events.PolicyAutoDismiss:
+		default:
+			return ToolCallResult{}, fmt.Errorf("unsupported dialog policy %q (expected pause_and_notify, auto_accept, or auto_dismiss)", p)
+		}
+		if ms.IsAdmin {
+			return jsonResult(s.events.SetPolicies(func(c *events.PolicyConfig) { c.Dialog = p })), nil
+		}
+		s.events.SetDialogPolicy(ms.AgentID, p)
+		cfg := s.events.Policies()
+		cfg.Dialog = p
 		return jsonResult(cfg), nil
 	})
 
@@ -1586,15 +1611,14 @@ func (s *Server) registerDialogAndTransferTools() {
 		var ev events.Event
 		var ok bool
 		if did != "" {
-			ev, ok = s.events.Resolve(did)
+			ev, ok = s.events.PendingByID(did)
+			ok = ok && ev.Kind == events.KindDialogOpened
 		} else {
 			agent := ms.AgentID
 			if ms.IsAdmin {
 				agent = "*"
 			}
-			if latest, found := s.events.LatestPending(agent, tid, events.KindDialogOpened); found {
-				ev, ok = s.events.Resolve(latest.ID)
-			}
+			ev, ok = s.events.LatestPending(agent, tid, events.KindDialogOpened)
 		}
 		if !ok {
 			return ToolCallResult{}, errors.New("no matching pending JavaScript dialog")
@@ -1602,6 +1626,9 @@ func (s *Server) registerDialogAndTransferTools() {
 		tab, err := s.sessions.GetTabForAgent(ev.TabID, ms.AgentID, ms.IsAdmin)
 		if err != nil {
 			return ToolCallResult{}, err
+		}
+		if ev, ok = s.events.Resolve(ev.ID); !ok {
+			return ToolCallResult{}, errors.New("the JavaScript dialog was already handled")
 		}
 		accept, _ := argBool(args, "accept")
 		params := map[string]any{"accept": accept}
@@ -2138,7 +2165,11 @@ func (s *Server) registerMediaTools() {
 		mh, _ := argInt(args, "max_height")
 		fps, _ := argInt(args, "fps")
 		br, _ := argInt(args, "bitrate_kbps")
-		st, err := s.media.ConfigureVideo(ctx, argStr(args, "stream_id"), argStr(args, "resolution"), mw, mh, fps, br)
+		sid := argStr(args, "stream_id")
+		if err := s.checkStreamAccess(ms, sid); err != nil {
+			return ToolCallResult{}, err
+		}
+		st, err := s.media.ConfigureVideo(ctx, sid, argStr(args, "resolution"), mw, mh, fps, br)
 		if err != nil {
 			return ToolCallResult{}, err
 		}
@@ -2153,9 +2184,15 @@ func (s *Server) registerMediaTools() {
 		"type": "object", "properties": map[string]any{"stream_id": map[string]any{"type": "string"}, "tab_id": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		if sid := argStr(args, "stream_id"); sid != "" {
+			if err := s.checkStreamAccess(ms, sid); err != nil {
+				return ToolCallResult{}, err
+			}
 			return jsonResult(map[string]any{"stopped": s.media.StopVideo(sid)}), nil
 		}
 		if tid := argStr(args, "tab_id"); tid != "" {
+			if _, err := s.sessions.GetTabForAgent(tid, ms.AgentID, ms.IsAdmin); err != nil {
+				return ToolCallResult{}, err
+			}
 			s.media.StopVideoForTab(tid)
 			return jsonResult(map[string]any{"stopped": true}), nil
 		}
@@ -2299,7 +2336,11 @@ func (s *Server) registerMediaTools() {
 	s.addTool("stream_audio_stop", "Stop an active on-demand audio loopback stream immediately.", map[string]any{
 		"type": "object", "properties": map[string]any{"stream_id": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
-		return jsonResult(map[string]any{"stopped": s.media.StopAudio(argStr(args, "stream_id"))}), nil
+		sid := argStr(args, "stream_id")
+		if err := s.checkStreamAccess(ms, sid); err != nil {
+			return ToolCallResult{}, err
+		}
+		return jsonResult(map[string]any{"stopped": s.media.StopAudio(sid)}), nil
 	})
 
 	s.addTool("audio_capture_clip", "Attach audio loopback strictly for duration_ms and return an inline MCP AudioContent clip.", map[string]any{

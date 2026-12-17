@@ -44,17 +44,29 @@ func TestManagerIsolationLocksTransferAndQuotas(t *testing.T) {
 	}
 
 	// Exclusive lock & unlock.
-	if _, err := m.LockTab(tA2.ID, "agent-a", time.Second); err != nil {
+	if _, err := m.LockTab(tA2.ID, "agent-b", false, time.Second); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("expected ErrAccessDenied on lock by non-owner, got %v", err)
+	}
+	if _, err := m.LockTab(tA2.ID, "agent-a", false, time.Second); err != nil {
 		t.Fatalf("LockTab: %v", err)
 	}
-	if err := m.UnlockTab(tA2.ID, "agent-b", false); !errors.Is(err, ErrTabLocked) {
-		t.Fatalf("expected ErrTabLocked on unlock by non-owner, got %v", err)
+	if err := m.UnlockTab(tA2.ID, "agent-b", false); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("expected ErrAccessDenied on unlock by non-owner, got %v", err)
+	}
+	if _, err := m.LockTab(tA2.ID, "admin", true, time.Second); !errors.Is(err, ErrTabLocked) {
+		t.Fatalf("expected ErrTabLocked while agent-a holds the lock, got %v", err)
 	}
 	if err := m.UnlockTab(tA2.ID, "agent-a", false); err != nil {
 		t.Fatalf("UnlockTab owner: %v", err)
 	}
 
-	// Transfer tab.
+	// Transfer tab. A refused transfer must not create a session for the recipient.
+	if _, err := m.TransferTab(ctx, tA1.ID, "agent-b", "agent-c", "", false); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("expected ErrAccessDenied on transfer by non-owner, got %v", err)
+	}
+	if got := m.ListSessions("agent-c", false); len(got) != 0 {
+		t.Fatalf("refused transfer created sessions for agent-c: %+v", got)
+	}
 	if _, err := m.TransferTab(ctx, tA1.ID, "agent-a", "agent-b", "handoff", false); err != nil {
 		t.Fatalf("TransferTab: %v", err)
 	}
