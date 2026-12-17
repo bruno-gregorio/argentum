@@ -53,7 +53,7 @@ All 71 MCP tools are exposed unconditionally (no capability gating flags require
 - **Iframes**: Same-site, cross-site, sandboxed, and nested iframes work like the page itself.
   - **Pointer lock**: `mouse_move_relative` reaches the page or iframe that holds the lock, and fails if none does.
   - **Mirror**: Intent, from Bruno: "The desired behavior is for the iframe content to show up as nested content in the iframe tag." `dom_mirror` puts each iframe's `<html>` directly inside its `<iframe>` and leaves out the tag's fallback content. An iframe that could not be read has `data-ag-frame="unavailable"`.
-  - **Snapshot**: `page_snapshot` lists content in reading order, marks checked boxes and radio buttons, and indents each iframe's content below it. `include_boxes` adds each element's position and size.
+  - **Snapshot**: `page_snapshot` lists content in reading order, marks checked boxes and radio buttons and selected options, and indents each iframe's content below it. `include_boxes` adds each element's position and size.
   - **Refs, selectors, and text**: Refs work in any frame. `selector` and `text` arguments search the page first, then its iframes. Coordinates and boxes are always relative to the page, and `dom_query` adds `frame_url` to elements found in an iframe. A selector the page cannot parse fails at once.
   - **Scripts**: `eval_js` runs in the page unless `frame` gives the ref or selector of an `<iframe>`.
   - **Events**: Dialogs, file choosers, downloads, and network requests in iframes are reported for their tab. Chromium itself blocks JavaScript dialogs from iframes of another origin, except sandboxed ones with `allow-modals`.
