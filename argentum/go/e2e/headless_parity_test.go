@@ -104,3 +104,55 @@ func TestForegroundTabs_HeadlessMatchesWindowed(t *testing.T) {
 		waitForTarget(t, ctx, browser, "/third")
 	})
 }
+
+// Pages used to see document.hasFocus() == false for a moment after loading.
+func TestForegroundTabs_FocusedFromFirstScript(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<!doctype html><script>const focused = document.hasFocus();</script>
+			<iframe srcdoc="<script>top.child = document.hasFocus()</script>"></iframe>
+			<script>onload = () => { document.title = "loaded-" + focused + "-child-" + window.child; };</script>`))
+	}))
+	defer srv.Close()
+
+	browser := launchBinaryWithArgs(t, resolveBrowserBinary(t), nil, []string{"--user-data-dir=" + t.TempDir()}, false, 25*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	// The unfocused window was a race, seen in about 40% of new tabs.
+	const tabs = 20
+	for i := 0; i < tabs; i++ {
+		if _, err := browser.Send(ctx, "", "Target.createTarget", map[string]any{"url": srv.URL}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var titles []string
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline) && len(titles) < tabs; time.Sleep(100 * time.Millisecond) {
+		raw, err := browser.Send(ctx, "", "Target.getTargets", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var res struct {
+			TargetInfos []struct {
+				Title string `json:"title"`
+			} `json:"targetInfos"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil {
+			t.Fatal(err)
+		}
+		titles = titles[:0]
+		for _, info := range res.TargetInfos {
+			if strings.HasPrefix(info.Title, "loaded-") {
+				titles = append(titles, info.Title)
+			}
+		}
+	}
+	if len(titles) < tabs {
+		t.Fatalf("only %d of %d tabs loaded", len(titles), tabs)
+	}
+	for _, title := range titles {
+		if title != "loaded-true-child-false" {
+			t.Errorf("focus at first script: %s", title)
+		}
+	}
+}
