@@ -86,15 +86,14 @@ type pendingChooser struct {
 	TabID         string
 	CDPSessionID  string
 	BackendNodeID int64
-	Mode          string
+	PickerID      string // set for showOpenFilePicker() and friends, which have no <input>
+	Mode          string // selectSingle, selectMultiple, save, directory
 }
 
 type pendingAuth struct {
-	EventID      string
-	TabID        string
-	CDPSessionID string
-	RequestID    string
-	Origin       string
+	EventID  string
+	TabID    string
+	PromptID string
 }
 
 type tabRuntimeState struct {
@@ -334,6 +333,33 @@ func (s *Server) handleControlEvent(method string, params json.RawMessage) {
 				})
 			}
 		}
+	case "auth.required":
+		s.handleAuthRequired(params)
+	case "auth.dismissed":
+		var p struct {
+			AuthID string `json:"auth_id"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			s.dropPrompt(p.AuthID)
+		}
+	case "permission.requested":
+		s.handlePermissionRequested(params)
+	case "permission.closed":
+		var p struct {
+			PermissionID string `json:"permission_id"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			s.dropPrompt(p.PermissionID)
+		}
+	case "filePicker.opened":
+		s.handleFilePickerOpened(params)
+	case "filePicker.closed":
+		var p struct {
+			PickerID string `json:"picker_id"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			s.dropPrompt(p.PickerID)
+		}
 	case "media.videoFrame":
 		var p struct {
 			StreamID string `json:"stream_id"`
@@ -425,6 +451,9 @@ func (s *Server) handleCDPEvent(method, sessionID string, params json.RawMessage
 		}
 		if err := json.Unmarshal(params, &p); err != nil {
 			return
+		}
+		if p.BackendNodeID == 0 {
+			return // A File System Access picker: ControlBridge sends "filePicker.opened".
 		}
 		ev := s.events.Publish(events.Event{
 			Kind:       events.KindFileChooserOpened,
@@ -544,44 +573,6 @@ func (s *Server) handleCDPEvent(method, sessionID string, params json.RawMessage
 				"save_path":      rec.SavePath,
 			},
 		})
-
-	case "Fetch.authRequired":
-		if !hasTab {
-			return
-		}
-		var p struct {
-			RequestID string `json:"requestId"`
-			Auth      struct {
-				Origin string `json:"origin"`
-				Realm  string `json:"realm"`
-				Scheme string `json:"scheme"`
-			} `json:"authChallenge"`
-		}
-		if err := json.Unmarshal(params, &p); err != nil {
-			return
-		}
-		ev := s.events.Publish(events.Event{
-			Kind:       events.KindAuthRequired,
-			AgentID:    tab.AgentID,
-			SessionKey: tab.SessionKey,
-			TabID:      tab.ID,
-			Pending:    true,
-			Data: map[string]any{
-				"request_id": p.RequestID,
-				"origin":     p.Auth.Origin,
-				"realm":      p.Auth.Realm,
-				"scheme":     p.Auth.Scheme,
-			},
-		})
-		s.mu.Lock()
-		s.auths[ev.ID] = &pendingAuth{
-			EventID:      ev.ID,
-			TabID:        tab.ID,
-			CDPSessionID: tab.SessionID,
-			RequestID:    p.RequestID,
-			Origin:       p.Auth.Origin,
-		}
-		s.mu.Unlock()
 
 	case "Page.frameNavigated":
 		if !hasTab {

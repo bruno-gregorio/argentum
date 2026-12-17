@@ -3,6 +3,7 @@ package events
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -333,6 +334,35 @@ func (b *Broker) ListDownloads(agentID string) []DownloadRecord {
 		}
 	}
 	return out
+}
+
+// ValidateSavePaths is ValidateUploadPaths for files that may not exist yet: their directory must.
+func ValidateSavePaths(allowDirs, paths []string) ([]string, error) {
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		name := filepath.Base(p)
+		if strings.TrimSpace(p) == "" || name == "." || name == ".." || name == string(filepath.Separator) {
+			return nil, fmt.Errorf("invalid save path %q", p)
+		}
+		if _, err := os.Lstat(p); err == nil {
+			// Resolve an existing file itself, so a symlink cannot lead outside allowDirs.
+			resolved, err := ValidateUploadPaths(allowDirs, []string{p})
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, resolved[0])
+			continue
+		}
+		dir, err := ValidateUploadPaths(allowDirs, []string{filepath.Dir(p)})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, filepath.Join(dir[0], name))
+	}
+	if len(out) == 0 {
+		return nil, errors.New("at least one file path is required")
+	}
+	return out, nil
 }
 
 // ValidateUploadPaths ensures all candidate file paths exist inside at least one allowed directory

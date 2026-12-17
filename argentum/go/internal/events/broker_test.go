@@ -83,3 +83,23 @@ func TestValidateUploadPathsSandbox(t *testing.T) {
 		t.Fatal("expected symlink escape outside allowedDir to be rejected")
 	}
 }
+
+func TestValidateSavePathsSandbox(t *testing.T) {
+	allowed, outside := t.TempDir(), t.TempDir()
+	secret := filepath.Join(outside, "secret")
+	if err := os.WriteFile(secret, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(allowed, "link")
+	if err := os.Symlink(secret, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := ValidateSavePaths([]string{allowed}, []string{filepath.Join(allowed, "new.txt")}); err != nil {
+		t.Errorf("new file in an allowed dir: %v", err)
+	}
+	for _, p := range []string{"", link, filepath.Join(outside, "new.txt"), filepath.Join(allowed, "..", "x"), filepath.Join(allowed, "missing", "x")} {
+		if got, err := ValidateSavePaths([]string{allowed}, []string{p}); err == nil {
+			t.Errorf("ValidateSavePaths(%q) = %v, want an error", p, got)
+		}
+	}
+}

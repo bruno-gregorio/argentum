@@ -590,6 +590,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 			return ToolCallResult{}, err
 		}
 		u := argStr(args, "url")
+		var auth *events.Event
 		err = s.sessions.WithTabLock(tab.ID, ms.AgentID, ms.IsAdmin, func(t *session.Tab) error {
 			if s.browser == nil {
 				return nil
@@ -602,6 +603,12 @@ func (s *Server) registerNavigationAndInspectionTools() {
 				ErrorText string `json:"errorText"`
 			}
 			if json.Unmarshal(raw, &res) == nil && res.ErrorText != "" {
+				if res.ErrorText == "net::ERR_INVALID_AUTH_CREDENTIALS" {
+					if ev, ok := s.waitPendingAuth(ctx, t.AgentID, t.ID); ok {
+						auth = &ev
+						return nil
+					}
+				}
 				return fmt.Errorf("navigation error: %s", res.ErrorText)
 			}
 			s.sessions.UpdateTabMeta(t.ID, func(tb *session.Tab) { tb.URL = u })
@@ -626,6 +633,13 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		})
 		if err != nil {
 			return ToolCallResult{}, err
+		}
+		if auth != nil {
+			return jsonResult(map[string]any{
+				"tab_id": tab.ID, "url": u, "auth_required": true, "auth_id": auth.ID,
+				"origin": auth.Data["origin"], "realm": auth.Data["realm"],
+				"hint": "Call auth_respond; the page then reloads.",
+			}), nil
 		}
 		return jsonResult(map[string]any{"tab_id": tab.ID, "url": u}), nil
 	})
@@ -1664,7 +1678,7 @@ func (s *Server) registerDialogAndTransferTools() {
 		return jsonResult(map[string]any{"handled": ev.ID, "accept": accept}), nil
 	})
 
-	s.addTool("file_chooser_respond", "Respond to an intercepted file chooser dialog with host file paths or cancel.", map[string]any{
+	s.addTool("file_chooser_respond", "Respond to an intercepted file chooser with host paths, or cancel. Also answers showOpenFilePicker, showSaveFilePicker (the path to write) and showDirectoryPicker.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"chooser_id": map[string]any{"type": "string"}, "tab_id": map[string]any{"type": "string"}, "paths": map[string]any{"type": "array"}, "cancel": map[string]any{"type": "boolean"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -1680,22 +1694,40 @@ func (s *Server) registerDialogAndTransferTools() {
 		}
 		s.mu.Lock()
 		ch := s.choosers[cid]
-		delete(s.choosers, cid)
 		s.mu.Unlock()
 		if ch == nil {
 			return ToolCallResult{}, errors.New("no matching pending file chooser")
 		}
-		s.events.Resolve(cid)
+		if _, err := s.sessions.GetTabForAgent(ch.TabID, ms.AgentID, ms.IsAdmin); err != nil {
+			return ToolCallResult{}, err
+		}
 
 		cancel, _ := argBool(args, "cancel")
 		if cancel {
+			if ch.PickerID != "" {
+				if _, err := s.ctrl.Call(ctx, "filePicker.respond", map[string]any{"pickerId": ch.PickerID}); err != nil {
+					return ToolCallResult{}, err
+				}
+			}
+			s.dropPrompt(cid)
 			return jsonResult(map[string]any{"chooser_id": cid, "canceled": true}), nil
 		}
-		paths, err := events.ValidateUploadPaths(s.cfg.AllowUploadDirs, argStrSlice(args, "paths"))
+		validate := events.ValidateUploadPaths
+		if ch.Mode == "save" {
+			validate = events.ValidateSavePaths
+		}
+		paths, err := validate(s.cfg.AllowUploadDirs, argStrSlice(args, "paths"))
 		if err != nil {
 			return ToolCallResult{}, err
 		}
-		if s.browser != nil {
+		if err := checkChooserPaths(ch.Mode, paths); err != nil {
+			return ToolCallResult{}, err
+		}
+		if ch.PickerID != "" {
+			if _, err := s.ctrl.Call(ctx, "filePicker.respond", map[string]any{"pickerId": ch.PickerID, "paths": paths}); err != nil {
+				return ToolCallResult{}, err
+			}
+		} else if s.browser != nil {
 			if _, err := s.browser.Send(ctx, ch.CDPSessionID, "DOM.setFileInputFiles", map[string]any{
 				"files":         paths,
 				"backendNodeId": ch.BackendNodeID,
@@ -1703,6 +1735,7 @@ func (s *Server) registerDialogAndTransferTools() {
 				return ToolCallResult{}, err
 			}
 		}
+		s.dropPrompt(cid)
 		return jsonResult(map[string]any{"chooser_id": cid, "files": paths}), nil
 	})
 
@@ -1858,11 +1891,20 @@ func (s *Server) registerDialogAndTransferTools() {
 		return jsonResult(rec), nil
 	})
 
-	s.addTool("permission_respond", "Grant or deny a browser permission (geolocation, notifications, midi, etc.).", map[string]any{
+	s.addTool("permission_respond", "Grant or deny a browser permission (geolocation, notifications, midi, etc.), or answer a pending file-system request by permission_id or permission=file-system.", map[string]any{
 		"type":       "object",
-		"properties": map[string]any{"origin": map[string]any{"type": "string"}, "permission": map[string]any{"type": "string"}, "setting": map[string]any{"type": "string"}},
-		"required":   []string{"permission", "setting"},
+		"properties": map[string]any{"permission_id": map[string]any{"type": "string"}, "origin": map[string]any{"type": "string"}, "permission": map[string]any{"type": "string"}, "setting": map[string]any{"type": "string"}},
+		"required":   []string{"setting"},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
+		if id := argStr(args, "permission_id"); id != "" || argStr(args, "permission") == "file-system" {
+			if err := s.respondPermission(ctx, ms, id, argStr(args, "setting")); err != nil {
+				return ToolCallResult{}, err
+			}
+			return jsonResult(map[string]any{"ok": true}), nil
+		}
+		if argStr(args, "permission") == "" {
+			return ToolCallResult{}, errors.New("permission or permission_id is required")
+		}
 		if s.browser != nil {
 			params := map[string]any{
 				"permission": map[string]any{"name": argStr(args, "permission")},
@@ -1878,7 +1920,7 @@ func (s *Server) registerDialogAndTransferTools() {
 		return jsonResult(map[string]any{"ok": true}), nil
 	})
 
-	s.addTool("auth_respond", "Provide HTTP Basic/Digest auth credentials or cancel a pending Fetch.authRequired prompt.", map[string]any{
+	s.addTool("auth_respond", "Answer a pending HTTP Basic/Digest or proxy login prompt with username and password, or with action=CancelAuth. The page then reloads; wrong credentials raise a new prompt.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"auth_id": map[string]any{"type": "string"}, "action": map[string]any{"type": "string"}, "username": map[string]any{"type": "string"}, "password": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -1894,30 +1936,32 @@ func (s *Server) registerDialogAndTransferTools() {
 		}
 		s.mu.Lock()
 		pa := s.auths[aid]
-		delete(s.auths, aid)
 		s.mu.Unlock()
 		if pa == nil {
 			return ToolCallResult{}, errors.New("no matching pending auth challenge")
 		}
-		s.events.Resolve(aid)
+		if _, err := s.sessions.GetTabForAgent(pa.TabID, ms.AgentID, ms.IsAdmin); err != nil {
+			return ToolCallResult{}, err
+		}
 
 		action := argStr(args, "action")
 		if action == "" {
 			action = "ProvideCredentials"
 		}
-		if s.browser != nil {
-			_, err := s.browser.Send(ctx, pa.CDPSessionID, "Fetch.continueWithAuth", map[string]any{
-				"requestId": pa.RequestID,
-				"authChallengeResponse": map[string]any{
-					"response": action,
-					"username": argStr(args, "username"),
-					"password": argStr(args, "password"),
-				},
-			})
-			if err != nil {
-				return ToolCallResult{}, err
-			}
+		reply := map[string]any{"authId": pa.PromptID}
+		switch action {
+		case "ProvideCredentials":
+			reply["username"] = argStr(args, "username")
+			reply["password"] = argStr(args, "password")
+		case "CancelAuth":
+			reply["cancel"] = true
+		default:
+			return ToolCallResult{}, fmt.Errorf("unknown action %q (expected ProvideCredentials or CancelAuth)", action)
 		}
+		if _, err := s.ctrl.Call(ctx, "auth.respond", reply); err != nil {
+			return ToolCallResult{}, err
+		}
+		s.dropPrompt(aid)
 		return jsonResult(map[string]any{"auth_id": aid, "action": action}), nil
 	})
 }
