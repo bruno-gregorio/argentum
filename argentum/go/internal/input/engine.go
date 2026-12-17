@@ -846,14 +846,16 @@ func (e *Engine) MouseMoveRelative(ctx context.Context, tab TabRef, dx, dy float
 	if steps <= 0 {
 		steps = 1
 	}
-	stepDX := dx / float64(steps)
-	stepDY := dy / float64(steps)
+	// Chromium moves by whole pixels, so each step makes up for what the earlier ones rounded.
+	step := func(total float64, i int) float64 {
+		return math.Round(total*float64(i+1)/float64(steps)) - math.Round(total*float64(i)/float64(steps))
+	}
 	stepDelay := time.Duration(0)
 	if durationMs > 0 && steps > 1 {
 		stepDelay = time.Duration(durationMs) * time.Millisecond / time.Duration(steps)
 	}
 	for i := 0; i < steps; i++ {
-		if err := e.disp.RelativeMouseMove(ctx, tab.TargetID, stepDX, stepDY); err != nil {
+		if err := e.disp.RelativeMouseMove(ctx, tab.TargetID, step(dx, i), step(dy, i)); err != nil {
 			return err
 		}
 		if stepDelay > 0 && i < steps-1 {
