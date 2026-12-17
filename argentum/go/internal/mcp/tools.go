@@ -2454,7 +2454,7 @@ func (s *Server) registerOptionalCapTools() {
 			}
 			rt.mu.Lock()
 		}
-		logs := append([]netRequestEntry(nil), rt.netLogs...)
+		logs := append([]netRequestEntry{}, rt.netLogs...)
 		rt.mu.Unlock()
 		if limit, ok := argInt(args, "limit"); ok && limit > 0 && len(logs) > limit {
 			logs = logs[len(logs)-limit:]
@@ -2595,7 +2595,7 @@ func (s *Server) registerOptionalCapTools() {
 			}
 			rt.mu.Lock()
 		}
-		msgs := append([]consoleEntry(nil), rt.consoleLogs...)
+		msgs := append([]consoleEntry{}, rt.consoleLogs...)
 		rt.mu.Unlock()
 		return jsonResult(map[string]any{"messages": msgs}), nil
 	})

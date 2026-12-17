@@ -543,7 +543,7 @@ func (m *Manager) ListSessions(agentID string, isAdmin bool) []SessionSummary {
 		if ac, ok := m.agents[ts.AgentID]; ok {
 			bcID = ac.BrowserContextID
 		}
-		var tabIDs []string
+		tabIDs := []string{}
 		for _, tb := range m.tabs {
 			if tb.AgentID == ts.AgentID && tb.SessionKey == ts.SessionKey {
 				tabIDs = append(tabIDs, tb.ID)

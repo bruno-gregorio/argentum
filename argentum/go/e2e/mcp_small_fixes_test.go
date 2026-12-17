@@ -37,3 +37,20 @@ func TestMCP_InvalidSelectorFails(t *testing.T) {
 		}
 	}
 }
+
+func TestMCP_EmptyListsAreLists(t *testing.T) {
+	inst, f := smallFixesTab(t)
+	for _, tc := range []struct{ tool, field string }{{"network_requests", "requests"}, {"console_messages", "messages"}} {
+		res, err := f.c.CallTool(f.ctx, tc.tool, map[string]any{"tab_id": f.tabID})
+		if err != nil || !strings.Contains(res.Content[0].Text, `"`+tc.field+`": [`) {
+			t.Errorf("%s with nothing recorded: %v %+v, want an empty list", tc.tool, err, res.Content)
+		}
+	}
+	empty := newInitializedMCPClient(t, f.ctx, inst, "small", "empty")
+	if _, err := empty.CallTool(f.ctx, "session_create", map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := empty.CallTool(f.ctx, "session_list", nil); err != nil || strings.Contains(res.Content[0].Text, "null") {
+		t.Errorf("session_list with an empty session: %v %+v", err, res.Content)
+	}
+}
