@@ -101,6 +101,10 @@ Runtime identity overrides are passed as JSON via `ARGENTUM_CONFIG` (inline JSON
     --argentum-geoip --argentum-geoip-db=/path/to/GeoLite2-City.mmdb
   ```
 
+## Browser Extensions
+
+[Extensions](configs.md#extensions) can give a browser away: pages can see what an extension changes in them, such as added elements or blocked requests, and can load any file that its `web_accessible_resources` offers to them. `ARGENTUM_CONFIG` does not hide this. Turn off extensions that a project does not need.
+
 ## TDD Mock Detection Workflow
 
 1. **Start the mock detection dev server** (interactive HTML UI + machine-readable `window.__DETECTION_RESULT__`):

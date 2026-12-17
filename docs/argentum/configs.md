@@ -76,6 +76,7 @@ extensions: { ublock: false, devtool: true }
 - **Other extensions**: `--load-extension` adds to the list. Extensions installed by hand stay in their own browser data and are not affected.
 - **Changes**: They apply the next time the browser starts. Until then, opening a project whose extensions changed fails like any other changed setting.
 - **Agents**: Extensions work in the main profile. Agents with their own `BrowserContext` (a separate agent ID, or `mcp.isolated`) do not get them.
+- **Detection**: Websites can sometimes notice an extension. See [stealth.md](stealth.md#browser-extensions).
 
 ## Rules
 
@@ -95,5 +96,5 @@ extensions: { ublock: false, devtool: true }
 ```sh
 cd argentum/go
 go test ./internal/project ./cmd/argentum
-ARGENTUM_BIN=/path/to/chrome go test -run TestProjectConfig ./e2e/
+ARGENTUM_BIN=/path/to/chrome go test -run 'TestProject(Config|Extensions)' ./e2e/
 ```
