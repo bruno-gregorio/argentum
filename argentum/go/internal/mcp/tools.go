@@ -756,7 +756,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		}
 	})
 
-	s.addTool("page_snapshot", "List the page's content as an accessibility tree, with a ref for each element to use in other tools. Replaces the refs of the tab's previous snapshot. The content of each iframe is indented below it.", map[string]any{
+	s.addTool("page_snapshot", "List the page's content as an accessibility tree, with a ref for each element to use in other tools. Checked boxes and radio buttons end with checked, or checked=mixed. Replaces the refs of the tab's previous snapshot. The content of each iframe is indented below it.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "include_boxes": map[string]any{"type": "boolean"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -846,7 +846,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		}
 	})
 
-	s.addTool("dom_query", "List elements that match a CSS selector, in the page and its iframes, with their tag, id, text, and position.", map[string]any{
+	s.addTool("dom_query", "List elements that match a CSS selector, in the page and its iframes, with their tag, id, text, and position. Text over 200 characters is cut, and marked with text_truncated.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "selector": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer"}},
 		"required":   []string{"selector"},
@@ -860,12 +860,16 @@ func (s *Server) registerNavigationAndInspectionTools() {
 			limit = 20
 		}
 		selJSON, _ := json.Marshal(argStr(args, "selector"))
-		expr := fmt.Sprintf(`JSON.stringify(Array.from(document.querySelectorAll(%s)).slice(0,%d).map(el => ({
-			tag: el.tagName.toLowerCase(),
-			id: el.id || '',
-			text: (el.innerText || el.value || '').slice(0, 200),
-			rect: el.getBoundingClientRect()
-		})))`, string(selJSON), limit)
+		expr := fmt.Sprintf(`JSON.stringify(Array.from(document.querySelectorAll(%s)).slice(0,%d).map(el => {
+			const text = el.innerText || el.value || '';
+			return {
+				tag: el.tagName.toLowerCase(),
+				id: el.id || '',
+				text: text.slice(0, 200),
+				text_truncated: text.length > 200 || undefined,
+				rect: el.getBoundingClientRect()
+			};
+		}))`, string(selJSON), limit)
 		elements := []map[string]any{}
 		err = s.evalStringInFrames(ctx, tab, expr, func(f pageFrame, text []byte) bool {
 			var found []map[string]any
