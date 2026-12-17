@@ -65,7 +65,7 @@ var paramDocs = map[string]string{
 	"tab_unlock.tab_id":           "Tab to unlock.",
 
 	"navigate.url":         "Address to open, including https://.",
-	"navigate.wait_until":  "commit returns at once. Otherwise the call waits, for up to 15 seconds, until the document is parsed.",
+	"navigate.wait_until":  "commit returns at once. Otherwise the call waits, for up to 15 seconds, until the document is parsed, and returns its HTTP status.",
 	"reload.ignore_cache":  "Load everything again instead of using the cache.",
 	"wait_for.text":        "Visible text to wait for. Case-sensitive. Ignored with selector.",
 	"wait_for.selector":    "CSS selector to wait for.",
