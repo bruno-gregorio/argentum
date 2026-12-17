@@ -2173,7 +2173,7 @@ func (s *Server) registerMediaTools() {
 		}), nil
 	})
 
-	s.addTool("stream_video_configure", "Change the size, frame rate, or bitrate of a running video stream.", map[string]any{
+	s.addTool("stream_video_configure", "Change the size, frame rate, or bitrate of a running video stream. Settings you leave out keep their values.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"stream_id": map[string]any{"type": "string"}, "resolution": map[string]any{"type": "string"}, "max_width": map[string]any{"type": "integer"}, "max_height": map[string]any{"type": "integer"}, "fps": map[string]any{"type": "integer"}, "bitrate_kbps": map[string]any{"type": "integer"}},
 		"required":   []string{"stream_id"},

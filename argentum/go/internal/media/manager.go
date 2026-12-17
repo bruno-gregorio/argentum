@@ -631,9 +631,12 @@ func (m *Manager) ConfigureVideo(ctx context.Context, streamID, resolution strin
 		return nil, fmt.Errorf("video stream %s not found", streamID)
 	}
 
-	newW, newH, err := ResolutionDims(resolution, maxW, maxH, st.ViewportW, st.ViewportH)
-	if err != nil {
-		return nil, err
+	newW, newH := 0, 0 // Keep the size unless one is given.
+	if resolution != "" || maxW > 0 || maxH > 0 {
+		var err error
+		if newW, newH, err = ResolutionDims(resolution, maxW, maxH, st.ViewportW, st.ViewportH); err != nil {
+			return nil, err
+		}
 	}
 	st.mu.Lock()
 	if resolution != "" {
