@@ -153,6 +153,10 @@ def ephemeral_git_env(root: Path, temp_obj_dir: Path) -> dict[str, str]:
     env = os.environ.copy()
     env["GIT_OBJECT_DIRECTORY"] = str(temp_obj_dir)
     env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = obj_dir
+    # These commits are thrown away, and CI machines have no Git identity.
+    for role in ("AUTHOR", "COMMITTER"):
+        env[f"GIT_{role}_NAME"] = "argentum"
+        env[f"GIT_{role}_EMAIL"] = "argentum@localhost"
     return env
 
 
