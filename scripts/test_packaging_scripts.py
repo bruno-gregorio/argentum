@@ -95,11 +95,11 @@ def test_appdir_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
          "args.gn": ""},
     )
     (build / "libx.so").symlink_to("libx.so.1")
-    _write(tmp_path, {"logo.svg": "<svg/>"})
+    _write(tmp_path, {"logo.svg": "<svg/>", "launcher": "go"})
     appdir = tmp_path / "AppDir"
     _write(appdir, {"stale": ""})
 
-    package_appimage.stage_appdir(appdir, build, tmp_path / "logo.svg")
+    package_appimage.stage_appdir(appdir, build, tmp_path / "logo.svg", tmp_path, "x86_64", tmp_path / "launcher")
     files = _tree(appdir)
     runtime = {f.removeprefix("usr/lib/argentum/") for f in files if f.startswith("usr/lib/argentum/")}
     assert runtime == {"chrome", "icudtl.dat", "a.pak", "libx.so", "libx.so.1", "locales/pt-BR.pak"}
@@ -108,6 +108,7 @@ def test_appdir_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert {"AppRun", "argentum.desktop", "argentum.svg", "argentum.png", ".DirIcon"} <= files
     for name in ("AppRun", "usr/bin/argentum"):
         assert os.access(appdir / name, os.X_OK), name
+    assert (appdir / "usr/bin/argentum").read_text(encoding="utf-8") == "go"
     assert (appdir / "argentum.png").read_text(encoding="utf-8") == "256"
 
 
