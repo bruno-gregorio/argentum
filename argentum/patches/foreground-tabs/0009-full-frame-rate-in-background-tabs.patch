@@ -1,0 +1,22 @@
+--- a/cc/trees/layer_tree_host_impl.cc
++++ b/cc/trees/layer_tree_host_impl.cc
+@@ -120,6 +120,7 @@
+ #include "cc/trees/tree_synchronizer.h"
+ #include "cc/trees/unbounded_frame_sink_handler.h"
+ #include "cc/view_transition/view_transition_request.h"
++#include "components/argentum/foreground_switches/foreground_switches.h"
+ #include "components/viz/client/client_resource_provider.h"
+ #include "components/viz/common/features.h"
+ #include "components/viz/common/frame_timing_details.h"
+@@ -4961,7 +4962,10 @@
+ 
+ void LayerTreeHostImpl::SetMayThrottleIfUndrawnFrames(
+     bool may_throttle_if_undrawn_frames) {
+-  may_throttle_if_undrawn_frames_ = may_throttle_if_undrawn_frames;
++  // Nothing draws the frames of a background tab, which must still run at full
++  // rate.
++  may_throttle_if_undrawn_frames_ = may_throttle_if_undrawn_frames &&
++                                    !argentum::IsAllTabsForegroundEnabled();
+ }
+ 
+ ScrollTree& LayerTreeHostImpl::GetScrollTree() const {
