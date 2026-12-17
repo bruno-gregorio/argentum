@@ -21,7 +21,8 @@ const projectStartTimeout = 30 * time.Second
 var errLocked = errors.New("already locked")
 
 // applyProject replaces --config, or a config file found in workDir, with the flags it stands
-// for. Typed flags stay last so they win.
+// for. Typed flags stay last so they win, except with --mcp-stdio: an MCP client set up for all
+// projects passes the same flags everywhere, so a file found there wins over them.
 func applyProject(args []string, workDir string) (out []string, p *project.Config, headed bool, err error) {
 	ref, asked := "", false
 	var rest []string
@@ -46,18 +47,22 @@ func applyProject(args []string, workDir string) (out []string, p *project.Confi
 	}
 
 	ownData := hasSwitch(rest, "user-data-dir", "new-instance")
+	stdio := hasSwitch(rest, "mcp-stdio")
 	switch {
 	case asked && ownData:
 		return nil, nil, false, errors.New("--config cannot be combined with --user-data-dir or --new-instance")
 	case asked:
 		p, err = project.Load(ref)
-	case !ownData && workDir != "" && !hasSwitch(rest, "type", "version", "product-version", "help"):
+	case (!ownData || stdio) && workDir != "" && !hasSwitch(rest, "type", "version", "product-version", "help"):
 		p, err = project.Discover(workDir)
 	}
 	if err != nil {
 		return nil, nil, false, err
 	}
 	if p != nil {
+		if stdio && !asked {
+			rest = withoutProjectSettings(rest)
+		}
 		rest = append(p.Args(), rest...)
 	}
 	if headed {
@@ -74,6 +79,36 @@ func applyProject(args []string, workDir string) (out []string, p *project.Confi
 		rest = kept
 	}
 	return rest, p, headed, nil
+}
+
+// projectSettings are the flags that a config file has a setting for. The value tells whether the
+// flag can take its value from the next argument.
+var projectSettings = map[string]bool{
+	"user-data-dir": false, "new-instance": false, "headless": false, "window-size": false,
+	"screen-info": false, "proxy-server": false, "disable-mcp": false, "mcp-isolated": false,
+	"mcp-port": true, "mcp-max-ports": true, "mcp-allow-upload-dir": true, "mcp-download-dir": true,
+	"mcp-max-sessions": true, "mcp-max-tabs-per-agent": true, "mcp-max-total-tabs": true,
+	"argentum-profile": false, "argentum-os": true, "argentum-seed": true,
+	"argentum-fingerprint-config": true, "argentum-proxy": true,
+	"argentum-geoip": false, "argentum-geoip-db": true,
+}
+
+// withoutProjectSettings drops the flags that a project's file decides.
+func withoutProjectSettings(args []string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			return append(out, args[i:]...)
+		}
+		name, _, hasValue := strings.Cut(strings.TrimLeft(args[i], "-"), "=")
+		nextIsValue, drop := projectSettings[name]
+		if !drop || !strings.HasPrefix(args[i], "-") {
+			out = append(out, args[i])
+		} else if nextIsValue && !hasValue {
+			i++
+		}
+	}
+	return out
 }
 
 // withProjectScreen sizes the headless monitor to match the project, or the spoofed computer.
@@ -174,6 +209,9 @@ func ensureProjectForStdio(exePath string, rawArgs []string, opts LauncherOption
 	}
 	info, ok := mcp.LiveInstance(context.Background(), p.UserDataDir)
 	if !ok {
+		if !hasSwitch(rawArgs, "config") {
+			rawArgs = withoutProjectSettings(rawArgs) // The new process has no --mcp-stdio to tell it.
+		}
 		cmd := exec.Command(exePath, StripStdioProxyFlags(rawArgs)...)
 		if err := cmd.Start(); err != nil {
 			return "", fmt.Errorf("start project %q: %w", p.Name, err)

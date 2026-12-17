@@ -146,6 +146,21 @@ func TestProjectConfig(t *testing.T) {
 	pageB.waitEval(`[screen.width, screen.height, devicePixelRatio, navigator.platform, navigator.language, navigator.hardwareConcurrency, Intl.DateTimeFormat().resolvedOptions().timeZone].join()`,
 		"1600,900,1,Win32,pt-BR,6,America/Sao_Paulo")
 
+	// A global MCP command with its own settings still uses the project's browser, cold or running.
+	global := t.TempDir()
+	c := newProject(t, "project-c", "")
+	for range 2 {
+		if _, err := c.stdio(ctx, "--headless", "--user-data-dir="+global); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := mcp.LiveInstance(ctx, c.dataDir); !ok {
+		t.Fatal("the global --user-data-dir replaced the project's")
+	}
+	if files, _ := os.ReadDir(global); len(files) != 0 {
+		t.Errorf("the global folder was used: %v", files)
+	}
+
 	// A headless browser cannot become a window, so asking for one is an error, not silence.
 	if _, err := a.stdio(ctx, "--headed"); err == nil || !strings.Contains(err.Error(), "already running without a window") {
 		t.Fatalf("--headed on a headless instance: %v", err)

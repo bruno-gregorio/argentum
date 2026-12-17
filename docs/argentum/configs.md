@@ -35,6 +35,8 @@ flags:
   claude mcp add argentum --scope user -- /path/to/Argentum.AppImage --mcp-stdio
   ```
 
+  Settings added to this command, such as `--headless` or `--user-data-dir`, are for folders without a file.
+
 ## Settings
 
 - **`name`**: Identifies the browser data to use. Projects with the same name share their logins. Lowercase letters, digits, `-`, and `_`. Browser data is stored in `argentum-projects/<name>` in the user's config folder (`~/.config` on Linux).
@@ -56,10 +58,10 @@ flags:
 
 ## Rules
 
-- Flags typed on the command line win over the file.
+- Flags typed on the command line win over the file, except with `--mcp-stdio`. There, a file that was found automatically wins over the command's flags for every setting listed above, and those flags only apply in folders without a file.
 - Unknown settings are errors.
 - Relative paths start at the file's folder, and `~` is the home folder.
-- `--user-data-dir` and `--new-instance` turn off the automatic search, and cannot be combined with `--config`.
+- Without `--mcp-stdio`, `--user-data-dir` and `--new-instance` turn off the automatic search. They cannot be combined with `--config`.
 - One browser runs per `name`. Later launches and MCP clients join it if their settings are the same. With different settings they fail until it closes, including after editing the file.
 
 ## Security

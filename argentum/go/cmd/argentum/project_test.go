@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -66,10 +67,21 @@ func TestProjectConfigBecomesFlags(t *testing.T) {
 	for _, tt := range []struct {
 		args []string
 		used bool
-	}{{nil, true}, {[]string{"--user-data-dir=/other"}, false}, {[]string{"--new-instance"}, false}} {
+	}{{nil, true}, {[]string{"--user-data-dir=/other"}, false}, {[]string{"--new-instance"}, false}, {[]string{"--mcp-stdio", "--user-data-dir=/other"}, true}} {
 		if _, c, _, err := applyProject(tt.args, dir); err != nil || (c != nil) != tt.used {
 			t.Errorf("%q: project %v, %v", tt.args, c, err)
 		}
+	}
+	// A global MCP command's settings are for folders without a file. Its other flags still count.
+	args, p, _, err := applyProject([]string{"--mcp-stdio", "--headless", "--user-data-dir=/other", "--mcp-port", "1", "--argentum-os=linux", "--no-sandbox", "https://x"}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := append(p.Args(), "--mcp-stdio", "--no-sandbox", "https://x"); !slices.Equal(args, want) {
+		t.Errorf("args = %q, want %q", args, want)
+	}
+	if args, _, _, _ := applyProject([]string{"--mcp-stdio", "--headless", "--user-data-dir=/other"}, t.TempDir()); len(args) != 3 {
+		t.Errorf("without a file, args = %q", args)
 	}
 	if _, _, _, err := applyProject([]string{"--config=" + dir, "--user-data-dir=/other"}, ""); err == nil {
 		t.Error("--config with --user-data-dir must fail")
