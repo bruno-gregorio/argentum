@@ -52,6 +52,12 @@ Guidelines and validation checks for submitting changes to Argentum while preser
   uv run ./devutils/check_all_code.sh
   ```
 
+- **Changes to branding, build, packaging, or squash-stack scripts in `scripts/`**:
+
+  ```sh
+  uv run pytest -p no:cacheprovider scripts
+  ```
+
 - **Patch changes against an unpacked Chromium tree at `build/src`**:
 
   ```sh
