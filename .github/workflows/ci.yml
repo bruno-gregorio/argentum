@@ -64,10 +64,12 @@ jobs:
             scripts/rebase_upstream.py \
             scripts/rebuild_main_squash.py \
             scripts/squash_common.py \
+            scripts/test_apply_branding.py \
+            scripts/test_packaging_scripts.py \
             scripts/test_squash_scripts.py
           bash -n scripts/container.sh .githooks/pre-commit .githooks/pre-merge-commit .githooks/pre-push
           uv run python -c "import xml.etree.ElementTree as ET; ET.parse('assets/branding/argentum-logo.svg')"
-          uv run pytest -p no:cacheprovider scripts/test_squash_scripts.py
+          uv run pytest -p no:cacheprovider scripts
 
   validate-config:
     runs-on: ubuntu-latest
