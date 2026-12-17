@@ -1,6 +1,6 @@
 # Bundled MCP Server
 
-Argentum bundles a pure-Go Model Context Protocol (MCP 2025-03-26) server inside the [Go launcher](../../argentum/go/cmd/argentum/main.go) (`argentum/go/internal/mcp/`) paired with an in-process Chromium C++ `ControlBridge` (`argentum/patches/mcp/`). It launches automatically alongside the browser without opening a Chromium remote debugging TCP port or passing `--remote-debugging-*` flags on the browser command line.
+Argentum bundles a pure-Go Model Context Protocol (MCP 2025-11-25) server inside the [Go launcher](../../argentum/go/cmd/argentum/main.go) (`argentum/go/internal/mcp/`) paired with an in-process Chromium C++ `ControlBridge` (`argentum/patches/mcp/`). It launches automatically alongside the browser without opening a Chromium remote debugging TCP port or passing `--remote-debugging-*` flags on the browser command line.
 
 ## Architecture & Transport
 
@@ -31,14 +31,26 @@ On Linux, the launcher checks the Wayland or X11 display Chromium would use. If 
 
 Headless runs, automatic or explicit, use a 1920x1080 screen instead of Chromium's 800x600. Override it with `--screen-info={<width>x<height>}`.
 
+## Agents & Sessions
+
+- **Agent ID**: Decides which tabs, logins, downloads, and settings a client has. It belongs to the client, not to the connection: clients with the same ID share everything, and clients without one are all the agent `default`. Subagents that use their parent's connection or command are therefore the same agent.
+- **Setting the ID**: `--mcp-agent-id` with `--mcp-stdio`, the `X-Argentum-Agent-Id` header over HTTP, `_meta.agent_id` in the `initialize` request, or `session_create`, which changes it for the rest of the connection.
+- **Logins**: The first agent uses the browser's main profile, which is kept on disk. Every other agent gets its own `BrowserContext`, like an incognito window: it starts empty and is deleted by `session_close` or when the browser closes. `--mcp-isolated` gives the first agent one too, and `isolated` in `session_create` or `tab_create` decides for a new agent.
+- **Proxy**: `session_create` can give a new agent its own proxy. It cannot change later.
+- **Permissions**: `permission_respond` applies to the calling agent's profile or `BrowserContext` only.
+- **Session key**: Names a task of the agent (`--mcp-session-key`, `X-Argentum-Session-Key`, or `session_key`). Each task has its own tab group, but shares the agent's logins.
+- **Default tab**: Tools called without `tab_id` use the newest tab of the task, or else of the agent.
+- **Admin**: A client that sends `X-Argentum-Role: admin`, or `_meta.role` `admin` in `initialize`, can use every agent's tabs. The server does not authenticate it, so agent IDs keep cooperating agents apart but are no protection against a hostile local program.
+
 ## Capabilities & Completeness
 
 All 71 MCP tools are exposed unconditionally (no capability gating flags required):
 
+- **Guidance for agents**: The server sends instructions when a client connects, and describes every tool and parameter. Both are in [`describe.go`](../../argentum/go/internal/mcp/describe.go) and [`tools.go`](../../argentum/go/internal/mcp/tools.go), and a test fails if a parameter has no description.
 - **Read-only DOM XML mirror (`dom_mirror` + `argentum://tabs/<id>/dom.xml`)**: On-demand indented XML 1.0 mirror written as `0o444` read-only files under `<user-data-dir>/mcp-dom/<tab_id>.xml` (pruning `<script>`, `<style>`, comments, and long `data:` URIs by default), embedding `data-ag-ref="dN"` attributes usable directly by `mouse_click`/`mouse_move`/`element_box`, with optional debounced `live: true` sync and automatic cleanup on `action: "clear"`, `tab_close`, `session_close`, and agent disconnect.
 - **Iframes**: Same-site, cross-site, sandboxed, and nested iframes work like the page itself.
   - **Mirror**: Intent, from Bruno: "The desired behavior is for the iframe content to show up as nested content in the iframe tag." `dom_mirror` puts each iframe's `<html>` directly inside its `<iframe>` and leaves out the tag's fallback content. An iframe that could not be read has `data-ag-frame="unavailable"`.
-  - **Snapshot**: `page_snapshot` indents each iframe's content below it.
+  - **Snapshot**: `page_snapshot` indents each iframe's content below it. `include_boxes` adds each element's position and size.
   - **Refs, selectors, and text**: Refs work in any frame. `selector` and `text` arguments search the page first, then its iframes. Coordinates and boxes are always relative to the page, and `dom_query` adds `frame_url` to elements found in an iframe.
   - **Scripts**: `eval_js` runs in the page unless `frame` gives the ref or selector of an `<iframe>`.
   - **Events**: Dialogs, file choosers, downloads, and network requests in iframes are reported for their tab. Chromium itself blocks JavaScript dialogs from iframes of another origin, except sandboxed ones with `allow-modals`.

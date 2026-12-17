@@ -32,7 +32,7 @@ All patches live additively under `argentum/patches/foreground-tabs/` and regist
 
 - Background animations and timers continue running across all tabs, increasing CPU, GPU, and RAM consumption with large tab counts; close or recycle finished tabs in the orchestrator.
 - Because `blur` and `visibilitychange` are suppressed, sites that save drafts on blur, pause media, or enforce a single active session per browser may behave as if multiple tabs are simultaneously foregrounded; mute tabs in automation and isolate accounts when needed.
-- Modal dialogs such as `beforeunload` or `alert()` may open behind active desktop apps when OS focus stealing is suppressed; handle them explicitly via CDP `Page.handleJavaScriptDialog`.
+- Modal dialogs such as `beforeunload` or `alert()` may open behind active desktop apps when OS focus stealing is suppressed; agents answer them with the `dialog_handle` [MCP tool](mcp.md), or automatically with `dialog_configure`.
 - Keep automation profiles separate from personal browsing data, because clipboard, fullscreen, and permission gates observe pages as visible and focused.
 
 ## TDD Verification Workflow
