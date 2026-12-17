@@ -3,7 +3,9 @@ package e2e
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -60,4 +62,37 @@ func TestMCP_DOMMirrorFollowsPage(t *testing.T) {
 			t.Errorf("the mirror has an old selection: %s %s", one, two)
 		}
 	})
+}
+
+// TestMCP_DOMMirrorLocation checks that the mirror is in RAM on Linux unless asked otherwise, and that
+// closing the browser leaves nothing behind.
+func TestMCP_DOMMirrorLocation(t *testing.T) {
+	url := servePage(t, `<button id="b">b</button>`)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	for _, onDisk := range []bool{false, true} {
+		var args []string
+		if onDisk {
+			args = []string{"--mcp-dom-on-disk"}
+		}
+		inst := launchArgentumWithMCP(t, mcpLaunchConfig{WaitForMCP: true, Headless: true, ExtraArgs: args})
+		f := openTab(t, ctx, inst, "agent-mirror", url)
+		path, _ := f.call("dom_mirror", nil)["path"].(string)
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+		inData := strings.HasPrefix(path, filepath.Join(inst.UserDataDir, "mcp-dom"))
+		if wantDisk := onDisk || runtime.GOOS != "linux"; inData != wantDisk {
+			t.Errorf("onDisk=%v: the mirror is at %s", onDisk, path)
+		}
+		_ = inst.Cmd.Process.Signal(os.Interrupt)
+		for deadline := time.Now().Add(6 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			if _, err := os.Stat(filepath.Dir(path)); os.IsNotExist(err) {
+				break
+			} else if time.Now().After(deadline) {
+				t.Errorf("%s is still there after closing", filepath.Dir(path))
+				break
+			}
+		}
+	}
 }
