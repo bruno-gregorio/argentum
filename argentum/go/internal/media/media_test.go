@@ -274,3 +274,21 @@ func TestAudioStreamServedAtItsURL(t *testing.T) {
 		})
 	}
 }
+
+// TestConfigureVideoKeepsUnsetFields checks that configuring one setting leaves the others as they are.
+func TestConfigureVideoKeepsUnsetFields(t *testing.T) {
+	mgr := NewManager(&mockMediaBackend{hasCB: false})
+	st, err := mgr.StartVideo(context.Background(), StartVideoOptions{
+		TabID: "tab-1", Codec: "mjpeg", Resolution: "360p", ViewportW: 1440, ViewportH: 788,
+	})
+	if err != nil {
+		t.Fatalf("StartVideo: %v", err)
+	}
+	defer mgr.StopVideo(st.ID)
+	if _, err := mgr.ConfigureVideo(context.Background(), st.ID, "", 0, 0, 2, 0); err != nil {
+		t.Fatalf("ConfigureVideo: %v", err)
+	}
+	if st.MaxWidth != 640 || st.MaxHeight != 360 || st.FPS != 2 {
+		t.Fatalf("after setting only fps: %dx%d at %d fps, want 640x360 at 2 fps", st.MaxWidth, st.MaxHeight, st.FPS)
+	}
+}
