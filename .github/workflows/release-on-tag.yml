@@ -1,0 +1,257 @@
+name: Release Multi-OS Artifacts
+
+on:
+  push:
+    tags:
+      - '*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g., v159.0.8154.58-1)'
+        required: true
+        type: string
+      build_linux:
+        description: 'Build Linux AppImage'
+        required: false
+        default: true
+        type: boolean
+      build_macos:
+        description: 'Build macOS .dmg'
+        required: false
+        default: true
+        type: boolean
+      build_windows:
+        description: 'Build Windows .zip and setup .exe'
+        required: false
+        default: true
+        type: boolean
+      official:
+        description: 'Enable official build + ThinLTO flags'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      build_linux: ${{ steps.meta.outputs.build_linux }}
+      build_macos: ${{ steps.meta.outputs.build_macos }}
+      build_windows: ${{ steps.meta.outputs.build_windows }}
+      official: ${{ steps.meta.outputs.official }}
+    steps:
+      - name: Resolve release parameters
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+            echo "build_linux=${{ inputs.build_linux }}" >> "$GITHUB_OUTPUT"
+            echo "build_macos=${{ inputs.build_macos }}" >> "$GITHUB_OUTPUT"
+            echo "build_windows=${{ inputs.build_windows }}" >> "$GITHUB_OUTPUT"
+            echo "official=${{ inputs.official }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            echo "build_linux=true" >> "$GITHUB_OUTPUT"
+            echo "build_macos=true" >> "$GITHUB_OUTPUT"
+            echo "build_windows=true" >> "$GITHUB_OUTPUT"
+            echo "official=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-linux:
+    needs: prepare
+    if: needs.prepare.outputs.build_linux == 'true'
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space on GitHub-hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/share/swift || true
+
+      - name: Build Linux AppImage
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          OFFICIAL_FLAG=""
+          if [ "${{ needs.prepare.outputs.official }}" = "true" ]; then
+            OFFICIAL_FLAG="--official"
+          fi
+          ./scripts/container.sh build
+          ./scripts/container.sh build-browser $OFFICIAL_FLAG --skip-package
+          if [ -n "$GPG_PRIVATE_KEY" ] && [ -n "$GPG_KEY_ID" ]; then
+            printf '%s' "$GPG_PRIVATE_KEY" | base64 -d | gpg --batch --import
+            uv run ./scripts/package_appimage.py --gpg-key "$GPG_KEY_ID"
+          else
+            ./scripts/container.sh appimage
+          fi
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: |
+            build/dist/*.AppImage
+            build/dist/*.AppImage.sig
+
+  build-macos:
+    needs: prepare
+    if: needs.prepare.outputs.build_macos == 'true'
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Go
+        uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+
+      - name: Import Apple Developer ID certificate
+        id: apple-cert
+        if: env.APPLE_CERT_P12_BASE64 != ''
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/argentum-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+          CERT_PATH="$RUNNER_TEMP/dev-id.p12"
+          printf '%s' "$APPLE_CERT_P12_BASE64" | base64 -d > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          rm -f "$CERT_PATH"
+          echo "keychain=$KEYCHAIN_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Build and sign macOS .dmg
+        env:
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          ARGS=()
+          if [ "${{ needs.prepare.outputs.official }}" = "true" ]; then
+            ARGS+=(--official)
+          fi
+          if [ -n "$APPLE_SIGN_IDENTITY" ]; then
+            ARGS+=(--sign-identity "$APPLE_SIGN_IDENTITY")
+          fi
+          if [ -n "$APPLE_API_KEY_P8_BASE64" ] && [ -n "$APPLE_API_KEY_ID" ] && [ -n "$APPLE_API_ISSUER_ID" ]; then
+            export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+            printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 -d > "$APPLE_API_KEY_PATH"
+            ARGS+=(--notarize)
+          fi
+          uv sync --frozen
+          uv run ./scripts/build_macos.py "${ARGS[@]}"
+
+      - name: Clean up temporary Apple credentials
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP"/AuthKey_*.p8 "$RUNNER_TEMP/dev-id.p12"
+          if [ -n "${{ steps.apple-cert.outputs.keychain }}" ]; then
+            security delete-keychain "${{ steps.apple-cert.outputs.keychain }}" || true
+          fi
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: build/dist/*.dmg
+
+  build-windows:
+    needs: prepare
+    if: needs.prepare.outputs.build_windows == 'true'
+    runs-on: ${{ vars.WINDOWS_RUNNER || 'windows-2025' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Go
+        uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+
+      - name: Build Windows portable .zip and NSIS installer
+        shell: bash
+        run: |
+          ARGS=(--installer)
+          if [ "${{ needs.prepare.outputs.official }}" = "true" ]; then
+            ARGS+=(--official)
+          fi
+          uv sync --frozen
+          uv run ./scripts/build_windows.py "${ARGS[@]}"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            build/dist/*.zip
+            build/dist/*-setup.exe
+
+      - name: Submit Windows artifacts to SignPath (optional)
+        if: vars.SIGNPATH_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
+          github-artifact-name: release-windows
+
+  publish-release:
+    needs: [prepare, build-linux, build-macos, build-windows]
+    if: ${{ !cancelled() && (needs.build-linux.result == 'success' || needs.build-macos.result == 'success' || needs.build-windows.result == 'success') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: release-*
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+
+      - name: Generate Sigstore build provenance attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/*'
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* \
+              --title "$RELEASE_TAG" \
+              --generate-notes
+          fi

@@ -70,11 +70,18 @@ Branching model, squashable feature branch registry, and procedures for syncing 
 
 ## Exceptions
 
-- **Conflicts in `README.md` or `SUPPORT.md`**: During `git rebase master`, `--ours` is upstream (`master`) and `--theirs` is the Argentum commit being replayed. Inspect upstream's diff (`git diff :1:README.md :2:README.md`) for relevant updates, then keep Argentum's version and continue (repeat for `SUPPORT.md` if conflicted):
+- **Conflicts in Argentum overrides (`README.md`, `SUPPORT.md`, `CODEOWNERS`, `.github/`)**: During `git rebase master`, `--ours` is upstream (`master`) and `--theirs` is the Argentum commit being replayed. Inspect upstream's diff (`git diff :1:<file> :2:<file>`) for relevant updates, then keep Argentum's version and continue:
 
   ```sh
-  git checkout --theirs README.md
-  git add README.md
+  git checkout --theirs <file>
+  git add <file>
+  git rebase --continue
+  ```
+
+- **Modify/delete conflicts on intentionally removed files (`shell.nix`, `.requirements.txt`, deleted upstream workflows)**: Keep the deletion and continue:
+
+  ```sh
+  git rm <file>
   git rebase --continue
   ```
 

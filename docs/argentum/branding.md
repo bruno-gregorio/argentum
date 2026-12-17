@@ -19,13 +19,13 @@ Visual identity assets, product naming, and build integration workflow for Argen
 1. **Export standalone icon PNGs and ICO (optional)**:
 
    ```sh
-   ./scripts/apply_branding.py --export-dir build/icons
+   uv run ./scripts/apply_branding.py --export-dir build/icons
    ```
 
 2. **Apply Argentum icons and text branding to an unpacked source tree** (run after applying patches and before `gn gen`):
 
    ```sh
-   ./scripts/apply_branding.py --src build/src
+   uv run ./scripts/apply_branding.py --src build/src
    ```
 
 ## Exceptions

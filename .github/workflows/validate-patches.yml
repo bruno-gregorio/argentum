@@ -1,0 +1,96 @@
+name: Patch Validation
+
+on:
+  pull_request:
+    paths:
+      - 'chromium_version.txt'
+      - 'downloads.ini'
+      - 'patches/**'
+      - 'argentum/patches/**'
+      - 'pruning.list'
+      - 'domain_substitution.list'
+      - 'domain_regex.list'
+  push:
+    branches:
+      - '**'
+    tags-ignore:
+      - '**'
+    paths:
+      - 'chromium_version.txt'
+      - 'downloads.ini'
+      - 'patches/**'
+      - 'argentum/patches/**'
+      - 'pruning.list'
+      - 'domain_substitution.list'
+      - 'domain_regex.list'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate-with-source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up CI environment
+        uses: ./.github/actions/ci-setup
+
+      - name: Restore Chromium download cache
+        uses: actions/cache@v4
+        with:
+          path: chromium_download_cache
+          key: ${{ runner.os }}-chromium-download-cache-${{ hashFiles('chromium_version.txt', 'downloads.ini') }}
+
+      - name: Retrieve Chromium source archive
+        run: |
+          rm -rf chromium_src
+          mkdir -p chromium_download_cache
+          if ! uv run ./utils/downloads.py retrieve -i downloads.ini -c chromium_download_cache; then
+            TARBALL="chromium_download_cache/chromium-$(cat chromium_version.txt)-lite.tar.xz"
+            if [[ $(tar --test-label -f "$TARBALL" 2> /dev/null) == "clone" ]]; then
+              echo "INFO: Using cached clone tarball"
+            else
+              uv run ./utils/clone.py -o chromium_src
+              echo "INFO: Pruning directories for clone tarball"
+              rm -rf chromium_src/uc_staging
+              find chromium_src -type d -name '.git' -exec rm -rf "{}" \; -prune
+              echo "INFO: Creating clone tarball"
+              tar --transform "s/chromium_src/chromium-$(cat chromium_version.txt)/" \
+                --label=clone -cf - chromium_src | zstd -T0 --fast - > "$TARBALL"
+            fi
+          fi
+
+      - name: Unpack Chromium source archive
+        run: |
+          if [ ! -d chromium_src ]; then
+            uv run ./utils/downloads.py unpack -i downloads.ini -c chromium_download_cache chromium_src
+          fi
+
+      - name: Validate upstream patches
+        run: uv run ./devutils/validate_patches.py -l chromium_src -v
+
+      - name: Validate source file lists
+        run: uv run ./devutils/check_files_exist.py chromium_src pruning.list domain_substitution.list
+
+      - name: Verify upstream and Argentum patch application
+        run: |
+          uv run ./scripts/check_squash_stack.py --patches-only --chromium-src chromium_src --require-chromium-cache
+          uv run ./utils/patches.py apply chromium_src patches argentum/patches argentum/patches/linux
+          uv run python -c "
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, 'utils')
+          from _common import parse_series
+          for os_name in ('macos', 'windows'):
+              entries = list(parse_series(Path('argentum/patches') / os_name / 'series'))
+              print(f'Verified {os_name}/series ({len(entries)} entries)')
+          "

@@ -25,7 +25,11 @@ Query [docs/argentum/rebasing.md](docs/argentum/rebasing.md) for the `master`/`m
 
 ## Building
 
-Argentum currently builds with the inherited `ungoogled-chromium` pipeline. Query [docs/argentum/building.md](docs/argentum/building.md) for build entry points, config files, and notes.
+Argentum currently builds with the inherited `ungoogled-chromium` pipeline and targets AppImage as its primary Linux distribution artifact. Query [docs/argentum/building.md](docs/argentum/building.md) for build entry points, AppImage packaging, and config files.
+
+## Build Environment
+
+Query [docs/argentum/environment.md](docs/argentum/environment.md) for standardized Python execution via `uv` and the reproducible Ubuntu 24.04 Podman build container.
 
 ## Branding
 
