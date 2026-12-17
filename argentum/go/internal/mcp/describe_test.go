@@ -12,7 +12,7 @@ func TestToolsAreDescribed(t *testing.T) {
 	s := NewServer(ServerConfig{DOMMirrorDir: t.TempDir(), DownloadDir: t.TempDir()})
 	defer s.Close()
 
-	known := map[string]bool{"pending_events": true, "file_path": true, "argentum_config_set": true, "auth_required": true, "scale_x": true, "scale_y": true, "max_width": true}
+	known := map[string]bool{"pending_events": true, "text_truncated": true, "file_path": true, "argentum_config_set": true, "auth_required": true, "scale_x": true, "scale_y": true, "max_width": true}
 	used := map[string]bool{}
 	var texts []string
 

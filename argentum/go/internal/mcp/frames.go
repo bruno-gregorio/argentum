@@ -680,14 +680,22 @@ func (s *Server) snapshot(ctx context.Context, tab *session.Tab, boxes bool) ([]
 	visit = func(ctx context.Context, f pageFrame, indent string) error {
 		var tree struct {
 			Nodes []struct {
-				Ignored          bool  `json:"ignored"`
-				BackendDOMNodeID int64 `json:"backendDOMNodeId"`
+				NodeID           string   `json:"nodeId"`
+				ChildIDs         []string `json:"childIds"`
+				Ignored          bool     `json:"ignored"`
+				BackendDOMNodeID int64    `json:"backendDOMNodeId"`
 				Role             struct {
 					Value any `json:"value"`
 				} `json:"role"`
 				Name struct {
 					Value any `json:"value"`
 				} `json:"name"`
+				Properties []struct {
+					Name  string `json:"name"`
+					Value struct {
+						Value any `json:"value"`
+					} `json:"value"`
+				} `json:"properties"`
 			} `json:"nodes"`
 		}
 		params := map[string]any{}
@@ -701,7 +709,31 @@ func (s *Server) snapshot(ctx context.Context, tab *session.Tab, boxes bool) ([]
 		if err := json.Unmarshal(raw, &tree); err != nil {
 			return err
 		}
-		for _, n := range tree.Nodes {
+		// Chromium lists the nodes level by level. Follow the children for the order they are read in.
+		index := make(map[string]int, len(tree.Nodes))
+		for i, n := range tree.Nodes {
+			index[n.NodeID] = i
+		}
+		order := make([]int, 0, len(tree.Nodes))
+		seen := make([]bool, len(tree.Nodes))
+		var follow func(i int)
+		follow = func(i int) {
+			if seen[i] {
+				return
+			}
+			seen[i] = true
+			order = append(order, i)
+			for _, id := range tree.Nodes[i].ChildIDs {
+				if child, ok := index[id]; ok {
+					follow(child)
+				}
+			}
+		}
+		for i := range tree.Nodes {
+			follow(i)
+		}
+		for _, i := range order {
+			n := tree.Nodes[i]
 			node := nodeRef{n.BackendDOMNodeID, f.session}
 			child, isFrame := inside[node]
 			if n.Ignored && !isFrame {
@@ -717,11 +749,22 @@ func (s *Server) snapshot(ctx context.Context, tab *session.Tab, boxes bool) ([]
 			if (role == "" || role == "none" || role == "generic") && name == "" && !isFrame {
 				continue
 			}
+			state := ""
+			for _, p := range n.Properties {
+				if p.Name == "checked" {
+					switch fmt.Sprint(p.Value.Value) {
+					case "true":
+						state = " checked"
+					case "mixed":
+						state = " checked=mixed"
+					}
+				}
+			}
 			if n.BackendDOMNodeID > 0 {
 				ref := fmt.Sprintf("e%d", len(refs)+1)
 				refs[ref] = node
 				lineRefs[len(lines)] = node
-				lines = append(lines, fmt.Sprintf("%s[%s] %s %q", indent, ref, role, name))
+				lines = append(lines, fmt.Sprintf("%s[%s] %s %q%s", indent, ref, role, name, state))
 			} else {
 				lines = append(lines, fmt.Sprintf("%s%s %q", indent, role, name))
 			}
