@@ -225,7 +225,6 @@ type VideoStream struct {
 	FPS          int
 	Quality      int
 	BitrateKbps  int
-	IncludeAudio bool
 	ViewportW    int
 	ViewportH    int
 
@@ -418,7 +417,6 @@ type StartVideoOptions struct {
 	FPS          int
 	Quality      int
 	BitrateKbps  int
-	IncludeAudio bool
 	ViewportW    int
 	ViewportH    int
 }
@@ -517,7 +515,6 @@ func (m *Manager) StartVideo(ctx context.Context, opts StartVideoOptions) (*Vide
 		FPS:          opts.FPS,
 		Quality:      opts.Quality,
 		BitrateKbps:  opts.BitrateKbps,
-		IncludeAudio: opts.IncludeAudio,
 		ViewportW:    opts.ViewportW,
 		ViewportH:    opts.ViewportH,
 		subscribers:  make(map[chan VideoFrame]struct{}),
@@ -526,14 +523,13 @@ func (m *Manager) StartVideo(ctx context.Context, opts StartVideoOptions) (*Vide
 	if (codec == "vp9" || codec == "av1") && m.backend != nil && m.backend.HasControlBridge() {
 		st.Native = true
 		if _, err := m.backend.StartNativeVideo(ctx, map[string]any{
-			"streamId":     id,
-			"targetId":     opts.TargetID,
-			"codec":        codec,
-			"maxWidth":     maxW,
-			"maxHeight":    maxH,
-			"fps":          opts.FPS,
-			"bitrateKbps":  opts.BitrateKbps,
-			"includeAudio": opts.IncludeAudio,
+			"streamId":    id,
+			"targetId":    opts.TargetID,
+			"codec":       codec,
+			"maxWidth":    maxW,
+			"maxHeight":   maxH,
+			"fps":         opts.FPS,
+			"bitrateKbps": opts.BitrateKbps,
 		}); err != nil {
 			return nil, fmt.Errorf("start native video capture: %w", err)
 		}
