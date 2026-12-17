@@ -59,13 +59,14 @@ mcp:
   isolated: true
   allowUploadDirs: [uploads, "`+abs+`"]
   maxSessions: 3
+  domOnDisk: true
 flags:
   - --disable-gpu
 `)
 	jsn := write(t, filepath.Join(root, "j", "argentum.json"), `{
 "name":"shop","headless":true,"screen":{"width":1600,"height":900,"scale":1.5},"window":{"width":1200,"height":800},
 "proxy":"socks5://127.0.0.1:1080","spoof":{"os":"windows","seed":1234567890123456789,"geoip":true,"geoipDatabase":"~/geo.mmdb"},
-"mcp":{"port":10900,"isolated":true,"allowUploadDirs":["uploads","`+abs+`"],"maxSessions":3},"flags":["--disable-gpu"]}`)
+"mcp":{"port":10900,"isolated":true,"allowUploadDirs":["uploads","`+abs+`"],"maxSessions":3,"domOnDisk":true},"flags":["--disable-gpu"]}`)
 	for _, file := range []string{yml, jsn} {
 		c, err := Load(filepath.Dir(file))
 		if err != nil {
@@ -76,7 +77,7 @@ flags:
 			"--proxy-server=socks5://127.0.0.1:1080", "--argentum-os=windows", "--argentum-seed=1234567890123456789",
 			"--argentum-geoip", "--argentum-geoip-db=" + filepath.Join(root, "geo.mmdb"), "--mcp-port=10900", "--mcp-isolated",
 			"--mcp-allow-upload-dir=" + filepath.Join(filepath.Dir(file), "uploads"), "--mcp-allow-upload-dir=" + filepath.FromSlash(abs),
-			"--mcp-max-sessions=3", "--disable-gpu",
+			"--mcp-dom-on-disk", "--mcp-max-sessions=3", "--disable-gpu",
 		}
 		if got := c.Args(); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s:\n got %q\nwant %q", file, got, want)

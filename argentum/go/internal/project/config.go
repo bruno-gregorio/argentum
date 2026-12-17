@@ -82,6 +82,7 @@ type MCP struct {
 	MaxSessions     int      `json:"maxSessions"`
 	MaxTabsPerAgent int      `json:"maxTabsPerAgent"`
 	MaxTotalTabs    int      `json:"maxTotalTabs"`
+	DOMOnDisk       bool     `json:"domOnDisk,omitempty"`
 }
 
 var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
@@ -293,6 +294,9 @@ func (c *Config) Args() []string {
 	}
 	for _, dir := range c.MCP.AllowUploadDirs {
 		add("--mcp-allow-upload-dir", dir)
+	}
+	if c.MCP.DOMOnDisk {
+		args = append(args, "--mcp-dom-on-disk")
 	}
 	add("--mcp-download-dir", c.MCP.DownloadDir)
 	addInt("--mcp-max-sessions", c.MCP.MaxSessions)

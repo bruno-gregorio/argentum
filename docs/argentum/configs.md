@@ -53,7 +53,7 @@ flags:
   - `locale`, `timezone`: Default to `en-US` and `America/New_York`.
   - `geoip`, `geoipDatabase`: Take the locale, timezone, and location from the proxy's exit address instead.
   - `overrides`: Any part of the [`ARGENTUM_CONFIG` contract](stealth.md#argentum_config-contract).
-- **`mcp`**: `enabled`, `port`, `isolated`, `allowUploadDirs`, `downloadDir`, `maxSessions`, `maxTabsPerAgent`, and `maxTotalTabs`, as described in [mcp.md](mcp.md#cli-flags). `port` defaults to any free port, which `--mcp-stdio` finds by itself.
+- **`mcp`**: `enabled`, `port`, `isolated`, `allowUploadDirs`, `downloadDir`, `maxSessions`, `maxTabsPerAgent`, `maxTotalTabs`, and `domOnDisk`, as described in [mcp.md](mcp.md#cli-flags). `port` defaults to any free port, which `--mcp-stdio` finds by itself.
 - **`extensions`**: Turns extensions from the [global list](#extensions) on or off, such as `{ ublock: false }`.
 - **`flags`**: Any other launcher or Chromium flags.
 
