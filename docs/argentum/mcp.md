@@ -8,6 +8,8 @@ Argentum bundles a pure-Go Model Context Protocol (MCP 2025-03-26) server inside
 - **`ControlBridge` IPC (`ARGENTUM_CONTROL_SOCKET`)**: An internal UI-thread-dispatched Unix domain socket in Chromium (`chrome/browser/argentum/`) providing isolated-world JS execution, per-tab muting and audibility events, native Tab Group sync, Pointer Lock relative mouse deltas (`ForwardMouseEvent`), and on-demand Viz/Audio capture.
 - **Discovery & stdio proxy**: Running instances advertise their bound URL and `ControlSocket` via `argentum-mcp.json` inside `--user-data-dir` (or config dir); `--mcp-stdio` bridges external stdio MCP clients to that running HTTP sidecar.
 
+- **Local clients only**: The server has no authentication, so it binds to loopback and answers `403` when the `Host` or `Origin` header is not a loopback address. This keeps websites, including ones using DNS rebinding, from calling tools through a browser on the same machine.
+
 ## CLI Flags
 
 Parsed in [`argentum/go/cmd/argentum/launcher.go`](../../argentum/go/cmd/argentum/launcher.go):
