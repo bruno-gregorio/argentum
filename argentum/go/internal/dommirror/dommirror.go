@@ -33,6 +33,33 @@ type CDPNode struct {
 	SessionID string `json:"-"`
 }
 
+// Attribute returns the value of an attribute and whether the node has it.
+func (n *CDPNode) Attribute(name string) (string, bool) {
+	for i := 0; i+1 < len(n.Attributes); i += 2 {
+		if n.Attributes[i] == name {
+			return n.Attributes[i+1], true
+		}
+	}
+	return "", false
+}
+
+// SetAttribute sets an attribute, or removes it if present is false.
+func (n *CDPNode) SetAttribute(name, value string, present bool) {
+	for i := 0; i+1 < len(n.Attributes); i += 2 {
+		if n.Attributes[i] == name {
+			if present {
+				n.Attributes[i+1] = value
+			} else {
+				n.Attributes = append(n.Attributes[:i], n.Attributes[i+2:]...)
+			}
+			return
+		}
+	}
+	if present {
+		n.Attributes = append(n.Attributes, name, value)
+	}
+}
+
 // SerializeOptions configures how a Blink DOM tree is serialized into read-only XML.
 type SerializeOptions struct {
 	TabID    string
