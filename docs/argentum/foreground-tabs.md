@@ -25,6 +25,7 @@ All patches live additively under `argentum/patches/foreground-tabs/` and regist
 - **Presentation callback bounds (`0006-cap-presentation-callback-buffers.patch`)**: Evicts the oldest stale presentation-time callback entries once `cc::PresentationTimeCallbackBuffer::kMaxBufferSize` is reached when `--all-tabs-foreground` is active, preventing renderer `DCHECK` crashes and unbounded queue growth on continuously mutating background/occluded tabs.
 - **Non-stalling background screenshots (`0007-non-stalling-background-screenshots.patch`)**: Enables the `LocalSurfaceId`-based surface capture path in `RenderWidgetHostImpl::GetSnapshotFromBrowser` when `--all-tabs-foreground` is active so CDP `Page.captureScreenshot` never stalls waiting for display presentation feedback on unpresented background tabs.
 - **Headless window parity (`0008-headless-window-parity.patch`)**: Lets headless open several URLs at once, accept URLs from later launches on the same profile, and record first run so a later windowed launch restores the session. One-shot commands such as `--dump-dom` keep Chromium's single-target, separate-process behavior.
+- **Frame rate (`0009-full-frame-rate-in-background-tabs.patch`)**: Keeps `requestAnimationFrame` at full rate in background tabs. The display compositor otherwise slows down pages whose frames are not shown.
 
 ## Operational Trade-offs
 
