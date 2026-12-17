@@ -1,7 +1,6 @@
 package project
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -9,16 +8,9 @@ import (
 	"strings"
 )
 
-// ownerFile, inside a project's data, records which file the logins belong to.
-const ownerFile = "argentum-project.json"
-
 var extensions = []string{".json", ".yaml", ".yml"}
 
-type owner struct {
-	Config string `json:"config"`
-}
-
-// Dir holds each project's browser data, in a folder with the project's name.
+// Dir holds the browser data, in one folder per project name. Projects with the same name share it.
 func Dir() (string, error) {
 	base, err := os.UserConfigDir()
 	if err != nil {
@@ -95,52 +87,6 @@ func Discover(dir string) (*Config, error) {
 		return c, nil
 	}
 	return nil, nil
-}
-
-// Claim ties the project's logins to its file, so that another file with the same name cannot use
-// them by accident or on purpose.
-func (c *Config) Claim() error {
-	if err := os.MkdirAll(c.UserDataDir, 0o700); err != nil {
-		return err
-	}
-	current := ownerOf(c.UserDataDir)
-	if current == c.Path {
-		return nil
-	}
-	if current != "" {
-		if nameOf(current) == c.Name {
-			return fmt.Errorf("project name %q is already used by %s; choose another name in %s", c.Name, current, c.Path)
-		}
-		if c.Discovered {
-			return fmt.Errorf("project %q belonged to %s; if you moved it, run once with --config=%s", c.Name, current, c.Path)
-		}
-	}
-	data, err := json.Marshal(owner{Config: c.Path})
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(c.UserDataDir, ownerFile), append(data, '\n'), 0o600)
-}
-
-func ownerOf(userDataDir string) string {
-	var o owner
-	data, err := os.ReadFile(filepath.Join(userDataDir, ownerFile))
-	if err != nil || json.Unmarshal(data, &o) != nil {
-		return ""
-	}
-	return o.Config
-}
-
-// nameOf returns the name set in a config file, or "" if it cannot be read.
-func nameOf(path string) string {
-	var c struct {
-		Name string `json:"name"`
-	}
-	data, err := readAsJSON(path)
-	if err != nil || json.Unmarshal(data, &c) != nil {
-		return ""
-	}
-	return c.Name
 }
 
 func fileIn(dir string) (string, error) {

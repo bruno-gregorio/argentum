@@ -37,7 +37,7 @@ flags:
 
 ## Settings
 
-- **`name`**: Identifies the project. Lowercase letters, digits, `-`, and `_`. Browser data is stored in `argentum-projects/<name>` in the user's config folder (`~/.config` on Linux).
+- **`name`**: Identifies the browser data to use. Projects with the same name share their logins. Lowercase letters, digits, `-`, and `_`. Browser data is stored in `argentum-projects/<name>` in the user's config folder (`~/.config` on Linux).
 - **`description`**: Free text.
 - **`userDataDir`**: Another folder for the browser data.
 - **`headless`**: Never open a window. Without it, a window opens if there is a display.
@@ -60,12 +60,12 @@ flags:
 - Unknown settings are errors.
 - Relative paths start at the file's folder, and `~` is the home folder.
 - `--user-data-dir` and `--new-instance` turn off the automatic search, and cannot be combined with `--config`.
-- One browser runs per project. Later launches and MCP clients join it.
+- One browser runs per `name`. Later launches and MCP clients join it, and the settings of the file that started it apply until it closes.
 
 ## Security
 
 - **A file found automatically is not trusted**: It may come from someone else's repository, so it cannot set `flags` or `userDataDir`. Use `--config` to allow them.
-- **Logins belong to one file**: The first file to use a `name` owns its browser data, and another file with the same name is refused. After moving a project, run it once with `--config`.
+- **A file can use any name**: Opening a repository whose file has the same `name` as one of your projects gives it the same logins. Check the file before using a repository you do not trust.
 
 ## Verification
 

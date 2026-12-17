@@ -30,6 +30,7 @@ type DiscoveryInfo struct {
 	BaseURL       string    `json:"base_url"`
 	ControlSocket string    `json:"control_socket,omitempty"`
 	Headless      bool      `json:"headless"`
+	ConfigFile    string    `json:"config_file,omitempty"`
 	StartedAt     time.Time `json:"started_at"`
 }
 
