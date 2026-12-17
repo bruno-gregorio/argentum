@@ -72,6 +72,8 @@ type netRequestEntry struct {
 	Headers     map[string]string `json:"headers,omitempty"`
 	FailedError string            `json:"failed_error,omitempty"`
 	Timestamp   time.Time         `json:"timestamp"`
+
+	session string // CDP session that has the response body
 }
 
 type consoleEntry struct {
@@ -98,7 +100,7 @@ type pendingAuth struct {
 
 type tabRuntimeState struct {
 	mu             sync.Mutex
-	refs           map[string]int64 // "e1"/"d1" -> backendDOMNodeId
+	refs           map[string]nodeRef // "e1" from page_snapshot, "d1" from dom_mirror
 	netLogs        []netRequestEntry
 	consoleLogs    []consoleEntry
 	tracingData    []json.RawMessage
@@ -106,6 +108,7 @@ type tabRuntimeState struct {
 	networkOn      bool
 	consoleOn      bool
 	fetchOn        bool
+	netConditions  map[string]any
 	vpW            float64
 	vpH            float64
 	vpAt           time.Time
@@ -118,7 +121,7 @@ type tabRuntimeState struct {
 
 func newTabRuntimeState() *tabRuntimeState {
 	return &tabRuntimeState{
-		refs: make(map[string]int64),
+		refs: make(map[string]nodeRef),
 	}
 }
 
@@ -136,16 +139,20 @@ type Server struct {
 	domMirrorDir     string
 	ownsDOMMirrorDir bool
 	unsubCDP         func()
-	unsubCtrl   func()
+	unsubCtrl        func()
 
 	mu          sync.RWMutex
 	mcpSessions map[string]*mcpSession
 	tabRuntime  map[string]*tabRuntimeState
-	choosers    map[string]*pendingChooser // eventID -> chooser
-	auths       map[string]*pendingAuth    // eventID -> auth
-	tools       []toolEntry
-	toolMap     map[string]toolEntry
-	seqID       atomic.Int64
+
+	framesMu      sync.Mutex
+	frameSessions map[string]frameSession    // by CDP session
+	frameTabs     map[string]string          // iframe ID -> tab ID
+	choosers      map[string]*pendingChooser // eventID -> chooser
+	auths         map[string]*pendingAuth    // eventID -> auth
+	tools         []toolEntry
+	toolMap       map[string]toolEntry
+	seqID         atomic.Int64
 }
 
 type toolEntry struct {
@@ -175,17 +182,19 @@ func NewServer(cfg ServerConfig) *Server {
 	pol.DownloadDir = cfg.DownloadDir
 
 	s := &Server{
-		cfg:         cfg,
-		browser:     cfg.Browser,
-		ctrl:        cfg.Control,
+		cfg:              cfg,
+		browser:          cfg.Browser,
+		ctrl:             cfg.Control,
 		events:           events.NewBroker(pol),
 		downloadDir:      cfg.DownloadDir,
 		domMirrorDir:     cfg.DOMMirrorDir,
 		ownsDOMMirrorDir: ownsDOMMirrorDir,
 		mcpSessions:      make(map[string]*mcpSession),
-		tabRuntime:  make(map[string]*tabRuntimeState),
-		choosers:    make(map[string]*pendingChooser),
-		auths:       make(map[string]*pendingAuth),
+		tabRuntime:       make(map[string]*tabRuntimeState),
+		frameSessions:    make(map[string]frameSession),
+		frameTabs:        make(map[string]string),
+		choosers:         make(map[string]*pendingChooser),
+		auths:            make(map[string]*pendingAuth),
 	}
 	s.sessions = session.NewManager(cfg.Browser, cfg.Control, cfg.Quotas)
 	s.sessions.SetDefaultSharedWindow(!cfg.IsolatedByDefault)
@@ -386,6 +395,12 @@ func (s *Server) handleControlEvent(method string, params json.RawMessage) {
 
 func (s *Server) handleCDPEvent(method, sessionID string, params json.RawMessage) {
 	tab, hasTab := s.sessions.LookupByCDPSession(sessionID)
+	inFrame := false
+	if !hasTab {
+		tab, hasTab = s.tabOfFrameSession(sessionID)
+		inFrame = hasTab
+	}
+	s.trackFrames(method, sessionID, tab, params)
 
 	switch method {
 	case "Page.javascriptDialogOpening":
@@ -470,7 +485,7 @@ func (s *Server) handleCDPEvent(method, sessionID string, params json.RawMessage
 		s.choosers[ev.ID] = &pendingChooser{
 			EventID:       ev.ID,
 			TabID:         tab.ID,
-			CDPSessionID:  tab.SessionID,
+			CDPSessionID:  sessionID,
 			BackendNodeID: p.BackendNodeID,
 			Mode:          p.Mode,
 		}
@@ -489,7 +504,7 @@ func (s *Server) handleCDPEvent(method, sessionID string, params json.RawMessage
 		agentID, sessKey, tabID := s.cfg.DefaultAgentID, "", ""
 		if hasTab {
 			agentID, sessKey, tabID = tab.AgentID, tab.SessionKey, tab.ID
-		} else if tb, ok := s.sessions.LookupByTarget(p.FrameID); ok {
+		} else if tb, ok := s.tabOfFrame(p.FrameID); ok {
 			agentID, sessKey, tabID = tb.AgentID, tb.SessionKey, tb.ID
 		}
 		savePath := ""
@@ -584,7 +599,7 @@ func (s *Server) handleCDPEvent(method, sessionID string, params json.RawMessage
 				URL      string `json:"url"`
 			} `json:"frame"`
 		}
-		if json.Unmarshal(params, &p) == nil && p.Frame.ParentID == "" && p.Frame.URL != "" {
+		if json.Unmarshal(params, &p) == nil && !inFrame && p.Frame.ParentID == "" && p.Frame.URL != "" {
 			s.sessions.UpdateTabMeta(tab.ID, func(t *session.Tab) { t.URL = p.Frame.URL })
 		}
 		s.scheduleDOMMirrorSync(tab)
@@ -638,6 +653,7 @@ func (s *Server) handleCDPEvent(method, sessionID string, params json.RawMessage
 				Type:      p.Type,
 				Headers:   p.Request.Headers,
 				Timestamp: time.Now().UTC(),
+				session:   sessionID,
 			})
 			if len(rt.netLogs) > 256 {
 				rt.netLogs = rt.netLogs[len(rt.netLogs)-256:]
@@ -837,6 +853,7 @@ func (s *Server) disconnectSession(ms *mcpSession) {
 		ownedTabs := s.sessions.CleanupAgent(ms.AgentID)
 		for _, tid := range ownedTabs {
 			s.clearTabDOMMirror(tid)
+			s.forgetFrames(tid)
 			if tb, err := s.sessions.GetTabForAgent(tid, ms.AgentID, true); err == nil {
 				_, _ = s.input.ReleaseAllKeys(context.Background(), input.TabRef{
 					TabID:        tb.ID,
@@ -1258,6 +1275,7 @@ func (s *Server) syncTabDOMMirror(ctx context.Context, tab *session.Tab, prune b
 			return nil, "", err
 		}
 		rootNode = doc.Root
+		s.expandFrames(ctx, tab.SessionID, &rootNode)
 	} else {
 		rootNode = dommirror.CDPNode{
 			NodeType: 9,
@@ -1288,7 +1306,7 @@ func (s *Server) syncTabDOMMirror(ctx context.Context, tab *session.Tab, prune b
 
 	rt.mu.Lock()
 	if rt.refs == nil {
-		rt.refs = make(map[string]int64)
+		rt.refs = make(map[string]nodeRef)
 	}
 	for k := range rt.refs {
 		if strings.HasPrefix(k, "d") {
@@ -1296,7 +1314,7 @@ func (s *Server) syncTabDOMMirror(ctx context.Context, tab *session.Tab, prune b
 		}
 	}
 	for k, v := range res.Refs {
-		rt.refs[k] = v
+		rt.refs[k] = nodeRef{backendID: v, session: firstNonEmpty(res.RefSessions[k], tab.SessionID)}
 	}
 	rt.domMirrorPath = path
 	rt.domMirrorRev = rev

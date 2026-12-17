@@ -27,6 +27,10 @@ type CDPNode struct {
 	ShadowRootType  string    `json:"shadowRootType"`
 	ContentDocument *CDPNode  `json:"contentDocument"`
 	TemplateContent *CDPNode  `json:"templateContent"`
+	FrameID         string    `json:"frameId"`
+
+	// SessionID is set on the document of an iframe that has its own CDP session.
+	SessionID string `json:"-"`
 }
 
 // SerializeOptions configures how a Blink DOM tree is serialized into read-only XML.
@@ -39,10 +43,12 @@ type SerializeOptions struct {
 
 // SerializeResult holds the serialized XML bytes, d-prefixed element refs, and size metrics.
 type SerializeResult struct {
-	XML   []byte
-	Refs  map[string]int64
-	Lines int
-	Bytes int
+	XML  []byte
+	Refs map[string]int64
+	// RefSessions holds the CDP session of each ref that is not in the page's own session.
+	RefSessions map[string]string
+	Lines       int
+	Bytes       int
 }
 
 const (
@@ -55,6 +61,7 @@ const (
 func SerializeXML(root CDPNode, opts SerializeOptions) SerializeResult {
 	var buf bytes.Buffer
 	refs := make(map[string]int64)
+	refSessions := make(map[string]string)
 	refIdx := 0
 
 	buf.WriteString(`<?xml version="1.0" encoding="UTF-8"?>`)
@@ -67,10 +74,11 @@ func SerializeXML(root CDPNode, opts SerializeOptions) SerializeResult {
 	))
 
 	w := &xmlWriter{
-		buf:    &buf,
-		refs:   refs,
-		refIdx: &refIdx,
-		prune:  opts.Prune,
+		buf:         &buf,
+		refs:        refs,
+		refSessions: refSessions,
+		refIdx:      &refIdx,
+		prune:       opts.Prune,
 	}
 	w.writeNode(root, 0)
 	if buf.Len() > 0 && buf.Bytes()[buf.Len()-1] != '\n' {
@@ -80,18 +88,21 @@ func SerializeXML(root CDPNode, opts SerializeOptions) SerializeResult {
 	out := buf.Bytes()
 	lines := bytes.Count(out, []byte{'\n'})
 	return SerializeResult{
-		XML:   out,
-		Refs:  refs,
-		Lines: lines,
-		Bytes: len(out),
+		XML:         out,
+		Refs:        refs,
+		RefSessions: refSessions,
+		Lines:       lines,
+		Bytes:       len(out),
 	}
 }
 
 type xmlWriter struct {
-	buf    *bytes.Buffer
-	refs   map[string]int64
-	refIdx *int
-	prune  bool
+	buf         *bytes.Buffer
+	refs        map[string]int64
+	refSessions map[string]string
+	session     string
+	refIdx      *int
+	prune       bool
 }
 
 func (w *xmlWriter) writeIndent(depth int) {
@@ -148,6 +159,9 @@ func (w *xmlWriter) writeNode(n CDPNode, depth int) {
 		*w.refIdx++
 		ref := fmt.Sprintf("d%d", *w.refIdx)
 		w.refs[ref] = n.BackendNodeID
+		if w.session != "" {
+			w.refSessions[ref] = w.session
+		}
 		w.buf.WriteString(` data-ag-ref="`)
 		w.buf.WriteString(ref)
 		w.buf.WriteByte('"')
@@ -209,8 +223,18 @@ func (w *xmlWriter) writeNode(n CDPNode, depth int) {
 	}
 
 	w.buf.WriteString(">\n")
-	for _, ch := range n.Children {
-		w.writeNode(ch, depth+1)
+	if n.ContentDocument != nil {
+		// An iframe's own children are only a fallback for browsers without iframes.
+		outer := w.session
+		if n.ContentDocument.SessionID != "" {
+			w.session = n.ContentDocument.SessionID
+		}
+		w.writeNode(*n.ContentDocument, depth+1)
+		w.session = outer
+	} else {
+		for _, ch := range n.Children {
+			w.writeNode(ch, depth+1)
+		}
 	}
 	for _, sr := range n.ShadowRoots {
 		w.writeIndent(depth + 1)
@@ -226,13 +250,6 @@ func (w *xmlWriter) writeNode(n CDPNode, depth int) {
 		}
 		w.writeIndent(depth + 1)
 		w.buf.WriteString("</ag-shadow-root>\n")
-	}
-	if n.ContentDocument != nil {
-		w.writeIndent(depth + 1)
-		w.buf.WriteString("<ag-content-document>\n")
-		w.writeNode(*n.ContentDocument, depth+2)
-		w.writeIndent(depth + 1)
-		w.buf.WriteString("</ag-content-document>\n")
 	}
 	if n.TemplateContent != nil {
 		w.writeIndent(depth + 1)
