@@ -578,10 +578,10 @@
 +    GetArgentumObserver().Run(this, /*shown=*/false);
 +  }
 +
-   auto& login_handlers = GetAllLoginHandlers();
-   for (auto it = login_handlers.begin(); it != login_handlers.end(); ++it) {
-     if (it->get() == this) {
-@@ -422,6 +436,9 @@
+   PrepareForDestruction();
+ 
+   password_manager::HttpAuthManager* http_auth_manager =
+@@ -473,6 +487,9 @@
    }
    if (success) {
      NotifyAuthNeeded();
