@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,7 +86,29 @@ func TestMCP_WindowReuseAndNewInstanceAndStdioAutoStart(t *testing.T) {
 		t.Fatalf("expected second launch on live Argentum port %d to exit 0, got err=%v\n%s", port, err, string(out))
 	}
 	if _, err := mcp.ReadDiscoveryFile(secondUserData); err == nil {
-		t.Fatal("expected no discovery file for reused-instance no-op launch")
+		t.Fatal("expected no discovery file for reused-instance launch")
+	}
+
+	// 1b) Its URLs open in the running instance.
+	opened := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/from-second-launch" {
+			select {
+			case opened <- struct{}{}:
+			default:
+			}
+		}
+	}))
+	defer srv.Close()
+	urlCmd := exec.Command(inst.LauncherBin, "--argentum-chrome-bin="+resolveBrowserBinary(t),
+		fmt.Sprintf("--mcp-port=%d", port), srv.URL+"/from-second-launch")
+	if out, err := urlCmd.CombinedOutput(); err != nil {
+		t.Fatalf("second launch with a URL: %v\n%s", err, out)
+	}
+	select {
+	case <-opened:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the running instance did not open the second launch's URL")
 	}
 
 	// 2) Default launch on a port held by a non-Argentum listener fails without bumping.

@@ -167,7 +167,7 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 	if !opts.NewInstance && opts.MCPPort > 0 {
 		switch mcp.ProbeMCPPort(context.Background(), opts.MCPPort) {
 		case mcp.PortLiveArgentum:
-			return 0
+			return handOffToRunning(opts.MCPPort, chromeArgs, os.Stderr)
 		case mcp.PortOccupiedOther:
 			fmt.Fprintf(os.Stderr, "argentum: MCP port %d is already in use by a non-Argentum process (pass --new-instance to bump to the next free port or --mcp-port=<port>)\n", opts.MCPPort)
 			return 1
@@ -175,7 +175,7 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 		ln, boundPort, bindErr = mcp.BindMCPPort(opts.MCPPort, 1)
 		if bindErr != nil {
 			if mcp.WaitForLiveArgentum(context.Background(), opts.MCPPort, 5*time.Second) == mcp.PortLiveArgentum {
-				return 0
+				return handOffToRunning(opts.MCPPort, chromeArgs, os.Stderr)
 			}
 			fmt.Fprintf(os.Stderr, "argentum: MCP port %d unavailable: %v\n", opts.MCPPort, bindErr)
 			return 1

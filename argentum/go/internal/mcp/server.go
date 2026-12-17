@@ -250,6 +250,7 @@ func (s *Server) Handler() http.Handler {
 			"audio_capturers": a,
 		})
 	})
+	mux.HandleFunc("/open", s.handleOpen)
 	s.media.RegisterRoutes(mux)
 	return rejectOtherWebsites(mux)
 }
