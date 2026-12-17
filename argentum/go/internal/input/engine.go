@@ -77,7 +77,7 @@ func ResolveCoords(x, y float64, unit string, viewportW, viewportH float64) (flo
 
 type tabInputState struct {
 	mu           sync.Mutex
-	heldKeys     map[string]KeySpec // Code -> KeySpec
+	heldKeys     map[string]KeySpec // KeySpec.id() -> KeySpec
 	extraMods    int
 	buttonsMask  int
 	mouseX       float64
@@ -142,17 +142,20 @@ func (e *Engine) HeldKeys(tabID string) []string {
 
 // KeyDown presses and holds key (optionally starting an autoRepeat cadence if repeatMs > 0).
 func (e *Engine) KeyDown(ctx context.Context, tab TabRef, key string, modifiers []string, repeatMs int) error {
-	spec := ResolveKey(key)
+	spec, err := ResolveKey(key)
+	if err != nil {
+		return err
+	}
 	st := e.stateFor(tab.TabID)
 
 	st.mu.Lock()
-	if cancel, ok := st.repeatCancel[spec.Code]; ok {
+	if cancel, ok := st.repeatCancel[spec.id()]; ok {
 		cancel()
-		delete(st.repeatCancel, spec.Code)
+		delete(st.repeatCancel, spec.id())
 	}
 	st.extraMods = ModifiersMask(modifiers)
-	_, alreadyHeld := st.heldKeys[spec.Code]
-	st.heldKeys[spec.Code] = spec
+	_, alreadyHeld := st.heldKeys[spec.id()]
+	st.heldKeys[spec.id()] = spec
 	mods := st.currentModifiers()
 	st.mu.Unlock()
 
@@ -163,7 +166,7 @@ func (e *Engine) KeyDown(ctx context.Context, tab TabRef, key string, modifiers 
 	if repeatMs > 0 {
 		repCtx, cancel := context.WithCancel(context.Background())
 		st.mu.Lock()
-		st.repeatCancel[spec.Code] = cancel
+		st.repeatCancel[spec.id()] = cancel
 		st.mu.Unlock()
 
 		go func() {
@@ -175,7 +178,7 @@ func (e *Engine) KeyDown(ctx context.Context, tab TabRef, key string, modifiers 
 					return
 				case <-ticker.C:
 					st.mu.Lock()
-					_, stillHeld := st.heldKeys[spec.Code]
+					_, stillHeld := st.heldKeys[spec.id()]
 					curMods := st.currentModifiers()
 					st.mu.Unlock()
 					if !stillHeld {
@@ -193,16 +196,23 @@ func (e *Engine) KeyDown(ctx context.Context, tab TabRef, key string, modifiers 
 
 // KeyUp releases a held key.
 func (e *Engine) KeyUp(ctx context.Context, tab TabRef, key string) error {
-	spec := ResolveKey(key)
+	spec, err := ResolveKey(key)
+	if err != nil {
+		return err
+	}
 	st := e.stateFor(tab.TabID)
 
 	st.mu.Lock()
-	if cancel, ok := st.repeatCancel[spec.Code]; ok {
+	if cancel, ok := st.repeatCancel[spec.id()]; ok {
 		cancel()
-		delete(st.repeatCancel, spec.Code)
+		delete(st.repeatCancel, spec.id())
 	}
-	delete(st.heldKeys, spec.Code)
+	delete(st.heldKeys, spec.id())
 	mods := st.currentModifiers()
+	if len(st.heldKeys) == 0 {
+		// Modifiers passed with a key end with it, or later clicks would inherit them.
+		st.extraMods = 0
+	}
 	st.mu.Unlock()
 
 	return e.dispatchKeyEvent(ctx, tab.CDPSessionID, "keyUp", spec, mods, false)
@@ -265,6 +275,8 @@ func (e *Engine) ReleaseAllKeys(ctx context.Context, tab TabRef) ([]string, erro
 }
 
 func (e *Engine) dispatchKeyEvent(ctx context.Context, cdpSessionID, eventType string, spec KeySpec, modifiers int, autoRepeat bool) error {
+	spec = spec.withModifiers(modifiers)
+	modifiers |= spec.ImpliedModifiers
 	params := map[string]any{
 		"type":                  eventType,
 		"key":                   spec.Key,
