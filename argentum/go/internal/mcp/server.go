@@ -116,12 +116,37 @@ type tabRuntimeState struct {
 	domMirrorLive  bool
 	domMirrorPrune bool
 	domMirrorTimer *time.Timer
+	dialogOpen     chan struct{} // Closed while a dialog waits for an answer.
 }
 
 func newTabRuntimeState() *tabRuntimeState {
 	return &tabRuntimeState{
-		refs: make(map[string]nodeRef),
+		refs:       make(map[string]nodeRef),
+		dialogOpen: make(chan struct{}),
 	}
+}
+
+// setDialogOpen records whether a dialog of the tab waits for an answer.
+func (rt *tabRuntimeState) setDialogOpen(open bool) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	select {
+	case <-rt.dialogOpen:
+		if !open {
+			rt.dialogOpen = make(chan struct{})
+		}
+	default:
+		if open {
+			close(rt.dialogOpen)
+		}
+	}
+}
+
+// waitsForDialog returns a channel that is closed while a dialog of the tab waits for an answer.
+func (rt *tabRuntimeState) waitsForDialog() <-chan struct{} {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.dialogOpen
 }
 
 // Server exposes Argentum browser automation over MCP Streamable HTTP, stdio, and passive /streams/... routes.
@@ -456,6 +481,12 @@ func (s *Server) handleCDPEvent(method, sessionID string, params json.RawMessage
 				"url":            p.URL,
 			},
 		})
+		s.runtimeFor(tab.ID).setDialogOpen(true) // After Publish, so that the tool result mentions the dialog.
+
+	case "Page.javascriptDialogClosed":
+		if hasTab {
+			s.runtimeFor(tab.ID).setDialogOpen(false)
+		}
 
 	case "Page.fileChooserOpened":
 		if !hasTab {
@@ -1360,7 +1391,27 @@ func (d *serverInputDispatcher) SendCDP(ctx context.Context, cdpSessionID, metho
 	if d.s.browser == nil {
 		return json.RawMessage(`{}`), nil
 	}
-	return d.s.browser.Send(ctx, cdpSessionID, method, params)
+	tab, ok := d.s.sessions.LookupByCDPSession(cdpSessionID)
+	if !ok || !strings.HasPrefix(method, "Input.dispatch") {
+		return d.s.browser.Send(ctx, cdpSessionID, method, params)
+	}
+	// Chromium holds the reply to input until the page has handled it, which a dialog prevents until it
+	// is answered. The input itself is delivered, so stop waiting once a dialog is open.
+	dialog := d.s.runtimeFor(tab.ID).waitsForDialog()
+	sendCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-dialog:
+			cancel()
+		case <-sendCtx.Done():
+		}
+	}()
+	raw, err := d.s.browser.Send(sendCtx, cdpSessionID, method, params)
+	if errors.Is(err, context.Canceled) && ctx.Err() == nil {
+		return json.RawMessage(`{}`), nil
+	}
+	return raw, err
 }
 
 func (d *serverInputDispatcher) SubscribeCDPEvents(fn func(method, sessionID string, params json.RawMessage)) func() {
