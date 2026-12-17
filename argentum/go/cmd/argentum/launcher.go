@@ -13,6 +13,7 @@ import (
 	"github.com/bruno-gregorio/argentum/argentum/go/internal/config"
 	"github.com/bruno-gregorio/argentum/argentum/go/internal/geoip"
 	"github.com/bruno-gregorio/argentum/argentum/go/internal/profile"
+	"github.com/bruno-gregorio/argentum/argentum/go/internal/project"
 )
 
 // LauncherOptions holds parsed --argentum-* and --mcp-* flags stripped before exec-ing Chrome.
@@ -45,6 +46,9 @@ type LauncherOptions struct {
 	NewInstance       bool
 	MCPAgentID        string
 	MCPSessionKey     string
+
+	Project *project.Config
+	Headed  bool
 }
 
 // LaunchSpec is the resolved command, argv, env, and optional config output.
@@ -64,6 +68,7 @@ func ParseFlags(args []string) (LauncherOptions, []string, error) {
 		MCPMaxPorts: 9,
 	}
 	chromeArgs := make([]string, 0, len(args))
+	chromeProxy := ""
 
 	readValue := func(i int, prefix string) (string, int, error) {
 		arg := args[i]
@@ -107,8 +112,8 @@ func ParseFlags(args []string) (LauncherOptions, []string, error) {
 			opts.HasSeed = true
 			opts.Seed = seed
 			opts.EnableProfile = true
-		case arg == "--argentum-config" || strings.HasPrefix(arg, "--argentum-config="):
-			val, nextI, err := readValue(i, "--argentum-config")
+		case arg == "--argentum-fingerprint-config" || strings.HasPrefix(arg, "--argentum-fingerprint-config="):
+			val, nextI, err := readValue(i, "--argentum-fingerprint-config")
 			if err != nil {
 				return opts, nil, err
 			}
@@ -230,8 +235,8 @@ func ParseFlags(args []string) (LauncherOptions, []string, error) {
 			i = nextI
 			opts.MCPSessionKey = val
 		default:
-			if strings.HasPrefix(arg, "--proxy-server=") && opts.Proxy == "" {
-				opts.Proxy = strings.TrimPrefix(arg, "--proxy-server=")
+			if strings.HasPrefix(arg, "--proxy-server=") {
+				chromeProxy = strings.TrimPrefix(arg, "--proxy-server=")
 			}
 			if strings.HasPrefix(arg, "--user-data-dir=") {
 				opts.UserDataDir = strings.TrimPrefix(arg, "--user-data-dir=")
@@ -240,6 +245,9 @@ func ParseFlags(args []string) (LauncherOptions, []string, error) {
 		}
 	}
 
+	if opts.Proxy == "" {
+		opts.Proxy = chromeProxy
+	}
 	return opts, chromeArgs, nil
 }
 
@@ -274,8 +282,17 @@ func PrepareLaunch(
 	baseEnv []string,
 	ipEndpoints []string,
 ) (LaunchSpec, error) {
+	workDir, _ := os.Getwd()
+	args, proj, headed, err := applyProject(args, workDir)
+	if err != nil {
+		return LaunchSpec{}, err
+	}
 	opts, chromeArgs, err := ParseFlags(args)
 	if err != nil {
+		return LaunchSpec{}, err
+	}
+	opts.Project, opts.Headed = proj, headed
+	if chromeArgs, err = withExtensions(chromeArgs, proj); err != nil {
 		return LaunchSpec{}, err
 	}
 
@@ -300,7 +317,10 @@ func PrepareLaunch(
 		opts.EnableGeoIP ||
 		envMap["ARGENTUM_AUTO_PROFILE"] == "1"
 
-	var resolvedJSON string
+	var (
+		resolvedJSON string
+		spoofed      *config.MaskConfig
+	)
 	if wantsConfig {
 		cfg, err := resolveMaskConfig(opts, envMap)
 		if err != nil {
@@ -327,6 +347,12 @@ func PrepareLaunch(
 			}
 			geoip.ApplyToConfig(&cfg, res)
 		}
+		if proj != nil && opts.ConfigSource == "" {
+			if err := proj.ApplyTo(&cfg); err != nil {
+				return LaunchSpec{}, err
+			}
+		}
+		spoofed = &cfg
 		resolvedJSON, err = cfg.MarshalJSONString()
 		if err != nil {
 			return LaunchSpec{}, fmt.Errorf("marshal ARGENTUM_CONFIG: %w", err)
@@ -334,6 +360,10 @@ func PrepareLaunch(
 		outEnv = setEnv(outEnv, "ARGENTUM_CONFIG", resolvedJSON)
 	} else {
 		resolvedJSON = envMap["ARGENTUM_CONFIG"]
+	}
+
+	if proj != nil {
+		chromeArgs = withProjectScreen(chromeArgs, proj, spoofed)
 	}
 
 	return LaunchSpec{
@@ -353,10 +383,11 @@ func resolveMaskConfig(opts LauncherOptions, envMap map[string]string) (config.M
 	if !opts.EnableProfile && !opts.HasOS && !opts.HasSeed && envMap["ARGENTUM_CONFIG"] != "" {
 		return loadMaskConfigSource(envMap["ARGENTUM_CONFIG"])
 	}
-	return profile.Generate(profile.Options{
-		OS:   opts.OS,
-		Seed: opts.Seed,
-	})
+	gen := profile.Options{OS: opts.OS, Seed: opts.Seed}
+	if opts.Project != nil && opts.Project.Spoof != nil {
+		gen.Locale, gen.Timezone = opts.Project.Spoof.Locale, opts.Project.Spoof.Timezone
+	}
+	return profile.Generate(gen)
 }
 
 func loadMaskConfigSource(raw string) (config.MaskConfig, error) {

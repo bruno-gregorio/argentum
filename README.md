@@ -13,6 +13,9 @@ An AI-agent-native, stealth-hardened Chromium browser built as a rebase-friendly
   - Delivers stateful, game-grade input: persistent held keys with OS key repeat, millisecond-scheduled `input_sequence`, dual pixel/percentage (`0..100`) coordinates, speed-controlled pointer and HTML5/file `drag_and_drop`, touch gestures, and native Pointer Lock `mouse_move_relative`.
   - Provides strictly on-demand media capture (zero active capturers when idle): native Viz WebM (`vp9`/`av1`) and MJPEG/WebP streaming, unmodified-surface screenshots (`CopyFromSurface` + post-capture resize), and pre-mute `AudioLoopback` (`ogg` Opus / `wav` / `pcm16`) so agents hear audio even when local PC speakers are muted.
   - Streams event-driven notifications over SSE for JS dialogs (`alert`/`confirm`/`prompt`/`beforeunload`), file choosers, downloads, permissions, and HTTP auth with configurable auto-policies.
+- **Per-Project Configs** ([docs/argentum/configs.md](docs/argentum/configs.md)):
+  - An `argentum.yaml` or `argentum.json` in a project's folder replaces launcher flags and gives the project its own logins, spoofed computer, proxy, and headless screen.
+  - Extensions are listed once for all projects, and each project can turn them on or off.
 - **C++ Engine-Level Stealth & Fingerprint Masking** ([docs/argentum/stealth.md](docs/argentum/stealth.md)):
   - Applies runtime identity overrides from `ARGENTUM_CONFIG` directly inside Chromium, Blink, and V8 C++ — avoiding detectable JavaScript prototype wrappers and command-line flag leaks.
   - Masks automation/CDP/V8 inspector artifacts, Chrome brand User-Agent & Client Hints, Navigator, Screen/CSS media/Touch, Timezone/Locale/Geolocation, WebRTC IP leaks, deterministic seeded Canvas & Audio noise, WebGL/WebGPU metadata, OS font allowlists, MediaDevices, and speech synthesis voices.
@@ -107,6 +110,7 @@ Query [docs/argentum/building.md](docs/argentum/building.md) and [docs/argentum/
 ## Documentation
 
 - [docs/argentum/mcp.md](docs/argentum/mcp.md) — Bundled Go MCP server, C++ `ControlBridge`, CLI flags, capabilities, and E2E verification.
+- [docs/argentum/configs.md](docs/argentum/configs.md) — Per-project `argentum.json`/`argentum.yaml` settings and separate logins.
 - [docs/argentum/stealth.md](docs/argentum/stealth.md) — `ARGENTUM_CONFIG` contract, Go launcher profile/GeoIP flags, and mock detection TDD workflow.
 - [docs/argentum/foreground-tabs.md](docs/argentum/foreground-tabs.md) — Always-foreground tabs, OS focus isolation, patch layers, and operational trade-offs.
 - [docs/argentum/building.md](docs/argentum/building.md) — Automated 8-stage Linux build pipeline, GN configs, and AppImage packaging.

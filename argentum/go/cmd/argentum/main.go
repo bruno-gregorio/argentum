@@ -46,8 +46,18 @@ func main() {
 		return
 	}
 
+	ensureServer := ensureMCPServerForStdio
+	if p := spec.Options.Project; p != nil {
+		if err := os.MkdirAll(p.UserDataDir, 0o700); err != nil {
+			fmt.Fprintf(os.Stderr, "argentum: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "argentum: using project %q from %s\n", p.Name, p.Path)
+		ensureServer = ensureProjectForStdio
+	}
+
 	if spec.Options.MCPStdio {
-		mcpURL, err := ensureMCPServerForStdio(exePath, os.Args[1:], spec.Options)
+		mcpURL, err := ensureServer(exePath, os.Args[1:], spec.Options)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "argentum: %v\n", err)
 			os.Exit(1)
@@ -164,7 +174,28 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 		boundPort int
 		bindErr   error
 	)
-	if !opts.NewInstance && opts.MCPPort > 0 {
+	if p := opts.Project; p != nil {
+		lock, running, err := lockProject(p)
+		if err == nil && lock == nil {
+			if err = checkRunning(running, opts); err == nil {
+				return handOffToRunning(running.Port, chromeArgs, os.Stderr)
+			}
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "argentum: %v\n", err)
+			return 1
+		}
+		defer func() { _ = lock.Close() }()
+		// Any free port will do, because clients find the instance through the project.
+		port := 0
+		if opts.HasMCPPort {
+			port = opts.MCPPort
+		}
+		if ln, boundPort, bindErr = mcp.BindMCPPort(port, 1); bindErr != nil {
+			fmt.Fprintf(os.Stderr, "argentum: MCP port %d for project %q is in use: %v\n", port, p.Name, bindErr)
+			return 1
+		}
+	} else if !opts.NewInstance && opts.MCPPort > 0 {
 		switch mcp.ProbeMCPPort(context.Background(), opts.MCPPort) {
 		case mcp.PortLiveArgentum:
 			return handOffToRunning(opts.MCPPort, chromeArgs, os.Stderr)
@@ -190,6 +221,15 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 		}
 	}
 
+	var configFile, settingsID string
+	if p := opts.Project; p != nil {
+		configFile = p.Path
+		var err error
+		if settingsID, err = p.SettingsID(); err != nil {
+			fmt.Fprintf(os.Stderr, "argentum: %v\n", err)
+			return 1
+		}
+	}
 	discoveryDir := resolveDiscoveryDir(opts)
 	_ = os.MkdirAll(discoveryDir, 0o755)
 	chromeArgs = withHeadlessScreen(withHeadlessFallback(chromeArgs, spec.Env, discoveryDir, os.Stderr))
@@ -290,6 +330,9 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 			MCPURL:        mcpURL,
 			BaseURL:       baseURL,
 			ControlSocket: controlSocket,
+			Headless:      hasSwitch(chromeArgs, "headless"),
+			ConfigFile:    configFile,
+			SettingsID:    settingsID,
 			StartedAt:     time.Now().UTC(),
 		})
 		fmt.Fprintf(os.Stderr, "argentum: MCP server listening on %s\n", mcpURL)
