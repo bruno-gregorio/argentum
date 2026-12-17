@@ -7,7 +7,7 @@ An AI-agent-native, stealth-hardened Chromium browser built as a rebase-friendly
 ## Key Features
 
 - **Bundled Pure-Go MCP Server & C++ `ControlBridge`** ([docs/argentum/mcp.md](docs/argentum/mcp.md)):
-  - Auto-starts an MCP `2025-03-26` HTTP/SSE sidecar on `127.0.0.1:10787` (reusing the running instance/window on that port by default unless `--new-instance` is passed, with a `--mcp-stdio` proxy that auto-starts an instance when none is running), exposing 71 tools out of the box with no capability flags and an on-demand read-only DOM XML mirror (`dom_mirror` / `argentum://tabs/<id>/dom.xml`).
+  - Auto-starts an MCP `2025-11-25` HTTP/SSE sidecar on `127.0.0.1:10787` (reusing the running instance/window on that port by default unless `--new-instance` is passed, with a `--mcp-stdio` proxy that auto-starts an instance when none is running), exposing 71 tools out of the box with no capability flags and an on-demand read-only DOM XML mirror (`dom_mirror` / `argentum://tabs/<id>/dom.xml`).
   - Connects to Chromium over an inherited env-var CDP pipe (`ARGENTUM_CDP_PIPE=1`) and an internal Unix domain socket (`ARGENTUM_CONTROL_SOCKET`), keeping `--remote-debugging-port` and `--remote-debugging-pipe` completely off `/proc/<pid>/cmdline`.
   - Supports multi-agent isolation inside a single shared browser window: all profiles/agents on the same MCP port share one window (`TargetHandler` + Tab Groups), while additional agents isolate cookies/storage into per-agent `BrowserContext`s (or force full isolation with `--mcp-isolated`), backed by `tab_transfer` and TTL-bounded `tab_lock`/`tab_unlock`.
   - Delivers stateful, game-grade input: persistent held keys with OS key repeat, millisecond-scheduled `input_sequence`, dual pixel/percentage (`0..100`) coordinates, speed-controlled pointer and HTML5/file `drag_and_drop`, touch gestures, and native Pointer Lock `mouse_move_relative`.
@@ -31,7 +31,7 @@ Argentum targets autonomous AI agents and stealth browser workloads running loca
 | Feature | **Argentum** | **Playwright / Puppeteer + stealth plugins** | **Camoufox** | **Lightpanda** | **Browserless / Cloud Browsers** | **ungoogled-chromium / Chrome** |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Engine** | Chromium (`ungoogled-chromium`) | Chromium / multi-engine | Gecko (Firefox) | Zig custom DOM + V8 | Managed Chromium / Playwright | Chromium |
-| **Native MCP** | Built-in Go MCP `2025-03-26` sidecar + `--mcp-stdio` (71 tools) | External MCP wrappers | External MCP wrappers | External / CDP | Hosted or external MCP | None |
+| **Native MCP** | Built-in Go MCP `2025-11-25` sidecar + `--mcp-stdio` (71 tools) | External MCP wrappers | External MCP wrappers | External / CDP | Hosted or external MCP | None |
 | **Stealth Approach** | C++ engine hooks (`ARGENTUM_CONFIG`) + env CDP pipe (no `--remote-debugging-*` cmdline flags) | JS prototype injection + CDP flags | C++ Firefox anti-detect patches | Headless-first, minimal JS surface | Cloud stealth tiers | None (standard browser fingerprint) |
 | **Background Tabs & OS Focus** | Always-foreground (`--all-tabs-foreground`) + OS focus-steal prevention | Throttles background tabs & steals OS focus unless custom-patched | Standard tab throttling / OS focus | Headless only | Container-managed | Throttles background tabs & steals OS focus |
 | **On-Demand Video / Pre-Mute Audio** | Built-in Viz WebM (`vp9`/`av1`) & pre-mute `AudioLoopback` (0 idle overhead) | External / CDP screencast only | External | None (no full rendering/media) | Container / recording APIs | None |
