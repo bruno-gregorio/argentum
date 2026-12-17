@@ -66,7 +66,7 @@ Branching model, squashable feature branch registry, and procedures for syncing 
 2. **Publish the rebased stack atomically**:
 
    ```sh
-   git push --atomic --force-with-lease origin master main docs/rebrand-argentum feat/build-environment feat/stealth feat/foreground-tabs feat/mcp-server docs/project-docs
+   git push --atomic --force-with-lease origin master main docs/rebrand-argentum feat/build-environment feat/stealth feat/foreground-tabs feat/mcp-server docs/project-docs feat/configs
    ```
 
 3. **Manual fallback**: Configure `upstream` (`https://github.com/ungoogled-software/ungoogled-chromium.git`), fast-forward `master` (`git merge --ff-only upstream/master`), rebase each branch in squash order, rebuild `main` with `uv run ./scripts/rebuild_main_squash.py --restack`, and run `uv run ./scripts/check_squash_stack.py`.

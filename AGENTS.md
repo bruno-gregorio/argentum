@@ -46,6 +46,10 @@ Query [docs/argentum/environment.md](docs/argentum/environment.md) for `uv` usag
 
 Query [docs/argentum/mcp.md](docs/argentum/mcp.md) for the pure-Go MCP server, C++ `ControlBridge`, CLI flags, on-demand Viz/Audio streaming, and E2E verification.
 
+## Project Configs
+
+Query [docs/argentum/configs.md](docs/argentum/configs.md) for the per-project `argentum.json`/`argentum.yaml` settings, how the file is found, and its security rules.
+
 ## Stealth & Fingerprint Masking
 
 Query [docs/argentum/stealth.md](docs/argentum/stealth.md) for the `ARGENTUM_CONFIG` contract, Go launcher profile/GeoIP flags, and mock detection TDD workflow.
