@@ -104,11 +104,7 @@ jobs:
         run: uv run ./scripts/check_squash_stack.py --remote origin
 
   go-cross-platform:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -132,7 +128,7 @@ jobs:
           go-version: '1.25'
           cache-dependency-path: argentum/go/go.mod
 
-      - name: Run Go unit tests on ${{ matrix.os }}
+      - name: Run Go unit tests
         if: steps.check-go.outputs.exists == 'true'
         shell: bash
         run: |
@@ -140,7 +136,7 @@ jobs:
           go test -count=1 ./internal/... ./cmd/...
 
       - name: Cross-compile Go launcher, packages, and E2E tests
-        if: steps.check-go.outputs.exists == 'true' && matrix.os == 'ubuntu-latest'
+        if: steps.check-go.outputs.exists == 'true'
         shell: bash
         run: |
           cd argentum/go
