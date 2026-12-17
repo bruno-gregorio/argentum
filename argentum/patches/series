@@ -17,4 +17,5 @@ foreground-tabs/0005-prevent-os-focus-stealing.patch
 foreground-tabs/0006-cap-presentation-callback-buffers.patch
 foreground-tabs/0007-non-stalling-background-screenshots.patch
 foreground-tabs/0009-full-frame-rate-in-background-tabs.patch
+foreground-tabs/0010-pointer-lock-in-every-tab.patch
 foreground-tabs/0008-headless-window-parity.patch

@@ -26,6 +26,7 @@ All patches live additively under `argentum/patches/foreground-tabs/` and regist
 - **Non-stalling background screenshots (`0007-non-stalling-background-screenshots.patch`)**: Enables the `LocalSurfaceId`-based surface capture path in `RenderWidgetHostImpl::GetSnapshotFromBrowser` when `--all-tabs-foreground` is active so CDP `Page.captureScreenshot` never stalls waiting for display presentation feedback on unpresented background tabs.
 - **Headless window parity (`0008-headless-window-parity.patch`)**: Lets headless open several URLs at once, accept URLs from later launches on the same profile, and record first run so a later windowed launch restores the session. One-shot commands such as `--dump-dom` keep Chromium's single-target, separate-process behavior.
 - **Frame rate (`0009-full-frame-rate-in-background-tabs.patch`)**: Keeps `requestAnimationFrame` at full rate in background tabs. The display compositor otherwise slows down pages whose frames are not shown.
+- **Pointer lock (`0010-pointer-lock-in-every-tab.patch`)**: Lets a page lock the pointer in headless mode and in background tabs, with one lock per tab. The lock leaves the system cursor alone, and `exitPointerLock()` and Escape release it. The active tab of a window still locks the real cursor and, as in Chromium, loses the lock when another tab becomes active. On macOS, only the active tab can lock the pointer.
 
 ## Operational Trade-offs
 
