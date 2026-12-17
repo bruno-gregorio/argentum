@@ -15,6 +15,7 @@ An AI-agent-native, stealth-hardened Chromium browser built as a rebase-friendly
   - Streams event-driven notifications over SSE for JS dialogs (`alert`/`confirm`/`prompt`/`beforeunload`), file choosers, downloads, permissions, and HTTP auth with configurable auto-policies.
 - **Per-Project Configs** ([docs/argentum/configs.md](docs/argentum/configs.md)):
   - An `argentum.yaml` or `argentum.json` in a project's folder replaces launcher flags and gives the project its own logins, spoofed computer, proxy, and headless screen.
+  - Extensions are listed once for all projects, and each project can turn them on or off.
 - **C++ Engine-Level Stealth & Fingerprint Masking** ([docs/argentum/stealth.md](docs/argentum/stealth.md)):
   - Applies runtime identity overrides from `ARGENTUM_CONFIG` directly inside Chromium, Blink, and V8 C++ — avoiding detectable JavaScript prototype wrappers and command-line flag leaks.
   - Masks automation/CDP/V8 inspector artifacts, Chrome brand User-Agent & Client Hints, Navigator, Screen/CSS media/Touch, Timezone/Locale/Geolocation, WebRTC IP leaks, deterministic seeded Canvas & Audio noise, WebGL/WebGPU metadata, OS font allowlists, MediaDevices, and speech synthesis voices.
