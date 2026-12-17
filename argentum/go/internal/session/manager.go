@@ -379,6 +379,10 @@ func (m *Manager) CreateTabWithIsolation(ctx context.Context, agentID, sessionKe
 	m.byCDP[tab.SessionID] = tab.ID
 	m.mu.Unlock()
 
+	if m.browser != nil {
+		// After registering the tab, so that the sessions of its iframes can be matched to it.
+		_, _ = m.browser.Send(ctx, cdpSessionID, "Target.setAutoAttach", AutoAttachFrames())
+	}
 	if m.ctrl != nil && m.ctrl.Available() {
 		m.syncSessionTabGroup(ctx, agentID, sessionKey, ts.GroupColor)
 	}
@@ -430,6 +434,23 @@ func (m *Manager) LookupByCDPSession(sessionID string) (*Tab, bool) {
 	}
 	tab, ok := m.tabs[tabID]
 	return tab, ok
+}
+
+// GetTab returns a tab by ID.
+func (m *Manager) GetTab(tabID string) (*Tab, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	tab, ok := m.tabs[tabID]
+	return tab, ok
+}
+
+// AutoAttachFrames are the Target.setAutoAttach parameters that open a session for each iframe running
+// in another process.
+func AutoAttachFrames() map[string]any {
+	return map[string]any{
+		"autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true,
+		"filter": []map[string]any{{"type": "iframe"}},
+	}
 }
 
 // LookupByTarget maps a CDP targetId back to a Tab.

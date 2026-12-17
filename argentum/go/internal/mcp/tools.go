@@ -222,63 +222,30 @@ type boxBounds struct {
 	PctH    float64 `json:"percent_height"`
 }
 
-func (s *Server) resolveElementBox(ctx context.Context, tab *session.Tab, ref, selector string) (boxBounds, int64, error) {
+// resolveElementBox finds an element by ref or CSS selector, in the page or its iframes, and returns
+// its box in page coordinates.
+func (s *Server) resolveElementBox(ctx context.Context, tab *session.Tab, ref, selector string) (boxBounds, nodeRef, error) {
 	if s.browser == nil {
-		return boxBounds{}, 0, errors.New("browser unavailable")
+		return boxBounds{}, nodeRef{}, errors.New("browser unavailable")
 	}
-	var backendNodeID int64
-	if ref != "" {
-		rt := s.runtimeFor(tab.ID)
-		rt.mu.Lock()
-		backendNodeID = rt.refs[ref]
-		rt.mu.Unlock()
-		if backendNodeID == 0 {
-			return boxBounds{}, 0, fmt.Errorf("unknown element ref %q (call page_snapshot or dom_mirror first)", ref)
+	var node nodeRef
+	switch {
+	case ref != "":
+		var ok bool
+		if node, ok = s.refNode(tab, ref); !ok {
+			return boxBounds{}, node, fmt.Errorf("unknown element ref %q (call page_snapshot or dom_mirror first)", ref)
 		}
+	case selector != "":
+		var err error
+		if node, err = s.findNode(ctx, tab, selector); err != nil {
+			return boxBounds{}, node, err
+		}
+	default:
+		return boxBounds{}, node, errors.New("either ref or selector is required")
 	}
-
-	var quad []float64
-	if backendNodeID > 0 {
-		raw, err := s.browser.Send(ctx, tab.SessionID, "DOM.getBoxModel", map[string]any{"backendNodeId": backendNodeID})
-		if err != nil {
-			return boxBounds{}, backendNodeID, fmt.Errorf("DOM.getBoxModel(%s): %w", ref, err)
-		}
-		var res struct {
-			Model struct {
-				Border []float64 `json:"border"`
-			} `json:"model"`
-		}
-		if err := json.Unmarshal(raw, &res); err != nil || len(res.Model.Border) < 8 {
-			return boxBounds{}, backendNodeID, errors.New("element has no bounding box")
-		}
-		quad = res.Model.Border
-	} else if selector != "" {
-		selJSON, _ := json.Marshal(selector)
-		raw, err := s.evalIsolated(ctx, tab, fmt.Sprintf(`(() => {
-			const el = document.querySelector(%s);
-			if (!el) return null;
-			const r = el.getBoundingClientRect();
-			return JSON.stringify({x: r.left, y: r.top, w: r.width, h: r.height});
-		})()`, string(selJSON)))
-		if err != nil {
-			return boxBounds{}, 0, err
-		}
-		var str string
-		if json.Unmarshal(raw, &str) != nil || str == "" || str == "null" {
-			return boxBounds{}, 0, fmt.Errorf("selector %q matched no element", selector)
-		}
-		var r struct {
-			X float64 `json:"x"`
-			Y float64 `json:"y"`
-			W float64 `json:"w"`
-			H float64 `json:"h"`
-		}
-		if err := json.Unmarshal([]byte(str), &r); err != nil {
-			return boxBounds{}, 0, err
-		}
-		quad = []float64{r.X, r.Y, r.X + r.W, r.Y, r.X + r.W, r.Y + r.H, r.X, r.Y + r.H}
-	} else {
-		return boxBounds{}, 0, errors.New("either ref or selector is required")
+	quad, err := s.nodeQuad(ctx, tab, node)
+	if err != nil {
+		return boxBounds{}, node, err
 	}
 
 	minX, maxX := quad[0], quad[0]
@@ -313,7 +280,7 @@ func (s *Server) resolveElementBox(ctx context.Context, tab *session.Tab, ref, s
 		PctY:    (cy / vpH) * 100.0,
 		PctW:    (w / vpW) * 100.0,
 		PctH:    (h / vpH) * 100.0,
-	}, backendNodeID, nil
+	}, node, nil
 }
 
 func (s *Server) resolveTargetPoint(ctx context.Context, tab *session.Tab, args map[string]any) (float64, float64, error) {
@@ -432,6 +399,7 @@ func (s *Server) registerSessionAndTabTools() {
 			s.media.StopVideoForTab(tid)
 			s.media.StopAudioForTab(tid)
 			s.clearTabDOMMirror(tid)
+			s.forgetFrames(tid)
 		}
 		return jsonResult(map[string]any{"closed_tab_ids": closed}), nil
 	})
@@ -516,6 +484,7 @@ func (s *Server) registerSessionAndTabTools() {
 		s.media.StopAudioForTab(tid)
 		s.events.ClearTab(tid)
 		s.clearTabDOMMirror(tid)
+		s.forgetFrames(tid)
 		if err := s.sessions.CloseTab(ctx, tid, ms.AgentID, ms.IsAdmin); err != nil {
 			return ToolCallResult{}, err
 		}
@@ -717,7 +686,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "reloaded": true}), nil
 	})
 
-	s.addTool("wait_for", "Wait for text, CSS selector, or fixed duration_ms.", map[string]any{
+	s.addTool("wait_for", "Wait for text or a CSS selector, in the page or its iframes, or for a fixed duration_ms.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id":      map[string]any{"type": "string"},
@@ -758,9 +727,9 @@ func (s *Server) registerNavigationAndInspectionTools() {
 				return jsonResult(map[string]any{"ok": true}), nil
 			}
 			pollCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			raw, err := s.evalIsolated(pollCtx, tab, expr)
+			found := s.trueInAnyFrame(pollCtx, tab, expr)
 			cancel()
-			if err == nil && string(raw) == "true" {
+			if found {
 				return jsonResult(map[string]any{"found": true}), nil
 			}
 			if time.Now().After(deadline) {
@@ -774,7 +743,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		}
 	})
 
-	s.addTool("page_snapshot", "Capture a token-efficient accessibility tree snapshot with stable ref IDs.", map[string]any{
+	s.addTool("page_snapshot", "Capture a token-efficient accessibility tree snapshot with stable ref IDs. The content of each iframe is indented below it.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "include_boxes": map[string]any{"type": "boolean"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -785,62 +754,20 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		if s.browser == nil {
 			return jsonResult(map[string]any{"snapshot": "", "refs": 0}), nil
 		}
-		raw, err := s.browser.Send(ctx, tab.SessionID, "Accessibility.getFullAXTree", nil)
+		lines, refs, err := s.snapshot(ctx, tab)
 		if err != nil {
-			return ToolCallResult{}, fmt.Errorf("Accessibility.getFullAXTree: %w", err)
-		}
-		var tree struct {
-			Nodes []struct {
-				NodeID           string   `json:"nodeId"`
-				ParentID         string   `json:"parentId"`
-				ChildIDs         []string `json:"childIds"`
-				Ignored          bool     `json:"ignored"`
-				BackendDOMNodeID int64    `json:"backendDOMNodeId"`
-				Role             struct {
-					Value any `json:"value"`
-				} `json:"role"`
-				Name struct {
-					Value any `json:"value"`
-				} `json:"name"`
-			} `json:"nodes"`
-		}
-		if err := json.Unmarshal(raw, &tree); err != nil {
 			return ToolCallResult{}, err
 		}
-
-		refs := make(map[string]int64)
-		var lines []string
-		refIdx := 0
-		for _, n := range tree.Nodes {
-			if n.Ignored {
-				continue
-			}
-			role := fmt.Sprint(n.Role.Value)
-			if role == "" || role == "<nil>" || role == "none" || role == "generic" {
-				if n.Name.Value == nil || fmt.Sprint(n.Name.Value) == "" {
-					continue
-				}
-			}
-			name := ""
-			if n.Name.Value != nil {
-				name = fmt.Sprint(n.Name.Value)
-			}
-			ref := ""
-			if n.BackendDOMNodeID > 0 {
-				refIdx++
-				ref = fmt.Sprintf("e%d", refIdx)
-				refs[ref] = n.BackendDOMNodeID
-			}
-			if ref != "" {
-				lines = append(lines, fmt.Sprintf("[%s] %s %q", ref, role, name))
-			} else {
-				lines = append(lines, fmt.Sprintf("%s %q", role, name))
-			}
-		}
-
 		rt := s.runtimeFor(tab.ID)
 		rt.mu.Lock()
-		rt.refs = refs
+		for k := range rt.refs {
+			if strings.HasPrefix(k, "e") {
+				delete(rt.refs, k)
+			}
+		}
+		for k, v := range refs {
+			rt.refs[k] = v
+		}
 		rt.mu.Unlock()
 
 		return jsonResult(map[string]any{
@@ -850,7 +777,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		}), nil
 	})
 
-	s.addTool("dom_mirror", "Generate or clear a read-only indented XML mirror file of a tab's DOM (with d1..dN data-ag-ref attributes usable by input tools).", map[string]any{
+	s.addTool("dom_mirror", "Generate or clear a read-only indented XML mirror file of a tab's DOM (with d1..dN data-ag-ref attributes usable by input tools). The content of each iframe is nested in its tag.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id": map[string]any{"type": "string"},
@@ -905,7 +832,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		}
 	})
 
-	s.addTool("dom_query", "Query DOM elements matching a CSS selector.", map[string]any{
+	s.addTool("dom_query", "Query DOM elements matching a CSS selector in the page and its iframes.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "selector": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer"}},
 		"required":   []string{"selector"},
@@ -919,23 +846,29 @@ func (s *Server) registerNavigationAndInspectionTools() {
 			limit = 20
 		}
 		selJSON, _ := json.Marshal(argStr(args, "selector"))
-		raw, err := s.evalIsolated(ctx, tab, fmt.Sprintf(`JSON.stringify(Array.from(document.querySelectorAll(%s)).slice(0,%d).map(el => ({
+		expr := fmt.Sprintf(`JSON.stringify(Array.from(document.querySelectorAll(%s)).slice(0,%d).map(el => ({
 			tag: el.tagName.toLowerCase(),
 			id: el.id || '',
 			text: (el.innerText || el.value || '').slice(0, 200),
 			rect: el.getBoundingClientRect()
-		})))`, string(selJSON), limit))
+		})))`, string(selJSON), limit)
+		elements := []map[string]any{}
+		err = s.evalStringInFrames(ctx, tab, expr, func(f pageFrame, text []byte) bool {
+			var found []map[string]any
+			_ = json.Unmarshal(text, &found)
+			for _, el := range found {
+				if f.owner != "" {
+					el["frame_url"] = f.url
+					s.moveRectToPage(ctx, tab, f, el)
+				}
+				elements = append(elements, el)
+			}
+			return len(elements) < limit
+		})
 		if err != nil {
 			return ToolCallResult{}, err
 		}
-		var jsonStr string
-		if json.Unmarshal(raw, &jsonStr) == nil {
-			var parsed any
-			if json.Unmarshal([]byte(jsonStr), &parsed) == nil {
-				return jsonResult(map[string]any{"elements": parsed}), nil
-			}
-		}
-		return jsonResult(map[string]any{"elements": []any{}}), nil
+		return jsonResult(map[string]any{"elements": elements[:min(len(elements), limit)]}), nil
 	})
 
 	s.addTool("element_box", "Return element bounding box in both CSS pixels and viewport percentages.", map[string]any{
@@ -955,7 +888,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 
 	s.addTool("eval_js", "Evaluate JavaScript in an isolated world by default (stealth-safe, no Runtime.enable).", map[string]any{
 		"type":       "object",
-		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "expression": map[string]any{"type": "string"}, "world": map[string]any{"type": "string"}},
+		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "expression": map[string]any{"type": "string"}, "world": map[string]any{"type": "string"}, "frame": map[string]any{"type": "string", "description": "Ref or CSS selector of an <iframe> to evaluate in"}},
 		"required":   []string{"expression"},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tab, err := s.resolveTab(ctx, ms, args)
@@ -964,7 +897,12 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		}
 		expr := argStr(args, "expression")
 		var val json.RawMessage
-		if strings.EqualFold(argStr(args, "world"), "page") && s.browser != nil {
+		if frame := argStr(args, "frame"); frame != "" {
+			val, err = s.evalInNamedFrame(ctx, tab, frame, expr, strings.EqualFold(argStr(args, "world"), "page"))
+			if err != nil {
+				return ToolCallResult{}, err
+			}
+		} else if strings.EqualFold(argStr(args, "world"), "page") && s.browser != nil {
 			raw, err := s.browser.Send(ctx, tab.SessionID, "Runtime.evaluate", map[string]any{
 				"expression":    expr,
 				"awaitPromise":  true,
@@ -1755,43 +1693,20 @@ func (s *Server) registerDialogAndTransferTools() {
 		if s.browser == nil {
 			return jsonResult(map[string]any{"files": paths}), nil
 		}
-		params := map[string]any{"files": paths}
+		var node nodeRef
 		if ref := argStr(args, "ref"); ref != "" {
-			_, backendID, err := s.resolveElementBox(ctx, tab, ref, "")
-			if err != nil {
-				return ToolCallResult{}, err
+			var ok bool
+			if node, ok = s.refNode(tab, ref); !ok {
+				return ToolCallResult{}, fmt.Errorf("unknown element ref %q (call page_snapshot or dom_mirror first)", ref)
 			}
-			params["backendNodeId"] = backendID
 		} else if sel := argStr(args, "selector"); sel != "" {
-			docRaw, err := s.browser.Send(ctx, tab.SessionID, "DOM.getDocument", map[string]any{"depth": 0})
-			if err != nil {
+			if node, err = s.findNode(ctx, tab, sel); err != nil {
 				return ToolCallResult{}, err
 			}
-			var doc struct {
-				Root struct {
-					NodeID int64 `json:"nodeId"`
-				} `json:"root"`
-			}
-			_ = json.Unmarshal(docRaw, &doc)
-			qRaw, err := s.browser.Send(ctx, tab.SessionID, "DOM.querySelector", map[string]any{
-				"nodeId":   doc.Root.NodeID,
-				"selector": sel,
-			})
-			if err != nil {
-				return ToolCallResult{}, err
-			}
-			var q struct {
-				NodeID int64 `json:"nodeId"`
-			}
-			_ = json.Unmarshal(qRaw, &q)
-			if q.NodeID == 0 {
-				return ToolCallResult{}, fmt.Errorf("selector %q not found", sel)
-			}
-			params["nodeId"] = q.NodeID
 		} else {
 			return ToolCallResult{}, errors.New("ref or selector is required")
 		}
-		if _, err := s.browser.Send(ctx, tab.SessionID, "DOM.setFileInputFiles", params); err != nil {
+		if _, err := s.browser.Send(ctx, node.session, "DOM.setFileInputFiles", map[string]any{"files": paths, "backendNodeId": node.backendID}); err != nil {
 			return ToolCallResult{}, err
 		}
 		return jsonResult(map[string]any{"tab_id": tab.ID, "files": paths}), nil
@@ -2064,7 +1979,7 @@ func (s *Server) registerMediaTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "width": w, "height": h}), nil
 	})
 
-	s.addTool("find_in_page", "Search visible text on the current page and return match counts + snippets.", map[string]any{
+	s.addTool("find_in_page", "Search visible text in the current page and its iframes and return match counts + snippets.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "query": map[string]any{"type": "string"}},
 		"required":   []string{"query"},
@@ -2074,7 +1989,11 @@ func (s *Server) registerMediaTools() {
 			return ToolCallResult{}, err
 		}
 		qJSON, _ := json.Marshal(argStr(args, "query"))
-		raw, err := s.evalIsolated(ctx, tab, fmt.Sprintf(`(() => {
+		out := struct {
+			Count   int      `json:"count"`
+			Matches []string `json:"matches"`
+		}{Matches: []string{}}
+		err = s.evalStringInFrames(ctx, tab, fmt.Sprintf(`(() => {
 			const q = %s;
 			const text = (document.body && document.body.innerText) || '';
 			if (!q) return JSON.stringify({count: 0, matches: []});
@@ -2086,14 +2005,18 @@ func (s *Server) registerMediaTools() {
 				idx += ql.length;
 			}
 			return JSON.stringify({count: matches.length, matches});
-		})()`, string(qJSON)))
+		})()`, string(qJSON)), func(_ pageFrame, text []byte) bool {
+			found := out
+			found.Matches = nil
+			if json.Unmarshal(text, &found) == nil {
+				out.Count += found.Count
+				out.Matches = append(out.Matches, found.Matches...)
+			}
+			return true
+		})
 		if err != nil {
 			return ToolCallResult{}, err
 		}
-		var sJSON string
-		_ = json.Unmarshal(raw, &sJSON)
-		var out any
-		_ = json.Unmarshal([]byte(sJSON), &out)
 		return jsonResult(out), nil
 	})
 
@@ -2445,7 +2368,9 @@ func (s *Server) registerOptionalCapTools() {
 		if !rt.networkOn && s.browser != nil {
 			rt.networkOn = true
 			rt.mu.Unlock()
-			_, _ = s.browser.Send(ctx, tab.SessionID, "Network.enable", nil)
+			for _, id := range s.tabSessions(tab) {
+				_ = s.sendFrame(ctx, id, "Network.enable", nil, nil)
+			}
 			rt.mu.Lock()
 		}
 		logs := append([]netRequestEntry(nil), rt.netLogs...)
@@ -2468,7 +2393,16 @@ func (s *Server) registerOptionalCapTools() {
 		if s.browser == nil {
 			return jsonResult(map[string]any{"body": ""}), nil
 		}
-		raw, err := s.browser.Send(ctx, tab.SessionID, "Network.getResponseBody", map[string]any{"requestId": argStr(args, "request_id")})
+		requestID, sessionID := argStr(args, "request_id"), tab.SessionID
+		rt := s.runtimeFor(tab.ID)
+		rt.mu.Lock()
+		for _, entry := range rt.netLogs {
+			if entry.RequestID == requestID {
+				sessionID = entry.session
+			}
+		}
+		rt.mu.Unlock()
+		raw, err := s.browser.Send(ctx, sessionID, "Network.getResponseBody", map[string]any{"requestId": requestID})
 		if err != nil {
 			return ToolCallResult{}, err
 		}
@@ -2496,11 +2430,16 @@ func (s *Server) registerOptionalCapTools() {
 			ul = -1
 		}
 		if s.browser != nil {
-			_, _ = s.browser.Send(ctx, tab.SessionID, "Network.enable", nil)
-			if _, err := s.browser.Send(ctx, tab.SessionID, "Network.emulateNetworkConditions", map[string]any{
-				"offline": offline, "latency": lat, "downloadThroughput": dl, "uploadThroughput": ul,
-			}); err != nil {
-				return ToolCallResult{}, err
+			conditions := map[string]any{"offline": offline, "latency": lat, "downloadThroughput": dl, "uploadThroughput": ul}
+			rt := s.runtimeFor(tab.ID)
+			rt.mu.Lock()
+			rt.netConditions = conditions // For iframes that load later.
+			rt.mu.Unlock()
+			for _, id := range s.tabSessions(tab) {
+				_ = s.sendFrame(ctx, id, "Network.enable", nil, nil)
+				if err := s.sendFrame(ctx, id, "Network.emulateNetworkConditions", conditions, nil); err != nil && id == tab.SessionID {
+					return ToolCallResult{}, err
+				}
 			}
 		}
 		return jsonResult(map[string]any{"offline": offline, "latency_ms": lat}), nil
@@ -2563,7 +2502,9 @@ func (s *Server) registerOptionalCapTools() {
 		if !rt.consoleOn && s.browser != nil {
 			rt.consoleOn = true
 			rt.mu.Unlock()
-			_, _ = s.browser.Send(ctx, tab.SessionID, "Log.enable", nil)
+			for _, id := range s.tabSessions(tab) {
+				_ = s.sendFrame(ctx, id, "Log.enable", nil, nil)
+			}
 			rt.mu.Lock()
 		}
 		msgs := append([]consoleEntry(nil), rt.consoleLogs...)
@@ -2619,4 +2560,3 @@ func (s *Server) registerOptionalCapTools() {
 		}), nil
 	})
 }
-
