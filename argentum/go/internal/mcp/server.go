@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -135,7 +134,7 @@ type Server struct {
 	events   *events.Broker
 	media    *media.Manager
 
-	downloadDir      string
+	downloadMu       sync.Mutex // Held while a finished download is moved.
 	domMirrorDir     string
 	ownsDOMMirrorDir bool
 	unsubCDP         func()
@@ -148,6 +147,7 @@ type Server struct {
 	framesMu      sync.Mutex
 	frameSessions map[string]frameSession    // by CDP session
 	frameTabs     map[string]string          // iframe ID -> tab ID
+	openers       map[string]string          // page that a page opened -> its opener
 	choosers      map[string]*pendingChooser // eventID -> chooser
 	auths         map[string]*pendingAuth    // eventID -> auth
 	tools         []toolEntry
@@ -186,13 +186,13 @@ func NewServer(cfg ServerConfig) *Server {
 		browser:          cfg.Browser,
 		ctrl:             cfg.Control,
 		events:           events.NewBroker(pol),
-		downloadDir:      cfg.DownloadDir,
 		domMirrorDir:     cfg.DOMMirrorDir,
 		ownsDOMMirrorDir: ownsDOMMirrorDir,
 		mcpSessions:      make(map[string]*mcpSession),
 		tabRuntime:       make(map[string]*tabRuntimeState),
 		frameSessions:    make(map[string]frameSession),
 		frameTabs:        make(map[string]string),
+		openers:          make(map[string]string),
 		choosers:         make(map[string]*pendingChooser),
 		auths:            make(map[string]*pendingAuth),
 	}
@@ -208,6 +208,7 @@ func NewServer(cfg ServerConfig) *Server {
 		if cfg.DownloadDir != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), startupBrowserCallTimeout)
 			_ = s.sessions.SetDownloadBehavior(ctx, "allowAndName", cfg.DownloadDir)
+			_, _ = s.browser.Send(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}) // For trackOpener.
 			cancel()
 		}
 	}
@@ -492,102 +493,16 @@ func (s *Server) handleCDPEvent(method, sessionID string, params json.RawMessage
 		s.mu.Unlock()
 
 	case "Browser.downloadWillBegin":
-		var p struct {
-			FrameID           string `json:"frameId"`
-			GUID              string `json:"guid"`
-			URL               string `json:"url"`
-			SuggestedFilename string `json:"suggestedFilename"`
-		}
-		if err := json.Unmarshal(params, &p); err != nil || p.GUID == "" {
-			return
-		}
-		agentID, sessKey, tabID := s.cfg.DefaultAgentID, "", ""
-		if hasTab {
-			agentID, sessKey, tabID = tab.AgentID, tab.SessionKey, tab.ID
-		} else if tb, ok := s.tabOfFrame(p.FrameID); ok {
-			agentID, sessKey, tabID = tb.AgentID, tb.SessionKey, tb.ID
-		}
-		savePath := ""
-		if s.downloadDir != "" && p.SuggestedFilename != "" {
-			savePath = filepath.Join(s.downloadDir, filepath.Base(p.SuggestedFilename))
-		}
-		rec := s.events.UpsertDownload(events.DownloadRecord{
-			ID:                p.GUID,
-			GUID:              p.GUID,
-			AgentID:           agentID,
-			SessionKey:        sessKey,
-			TabID:             tabID,
-			URL:               p.URL,
-			SuggestedFilename: p.SuggestedFilename,
-			SavePath:          savePath,
-			State:             "inProgress",
-		})
-		s.events.Publish(events.Event{
-			ID:         "dl-" + p.GUID,
-			Kind:       events.KindDownloadStarted,
-			AgentID:    rec.AgentID,
-			SessionKey: rec.SessionKey,
-			TabID:      rec.TabID,
-			Pending:    false,
-			Data: map[string]any{
-				"download_id":        rec.ID,
-				"url":                rec.URL,
-				"suggested_filename": rec.SuggestedFilename,
-				"save_path":          rec.SavePath,
-			},
-		})
+		s.handleDownloadWillBegin(params)
 
 	case "Browser.downloadProgress":
-		var p struct {
-			GUID          string  `json:"guid"`
-			TotalBytes    float64 `json:"totalBytes"`
-			ReceivedBytes float64 `json:"receivedBytes"`
-			State         string  `json:"state"` // inProgress, completed, canceled
-			FilePath      string  `json:"filePath"`
-		}
-		if err := json.Unmarshal(params, &p); err != nil || p.GUID == "" {
-			return
-		}
-		prev, _ := s.events.GetDownload(p.GUID)
-		savePath := p.FilePath
-		if savePath == "" {
-			savePath = prev.SavePath
-		}
-		if savePath == "" && s.downloadDir != "" {
-			// With allowAndName behavior, Chromium writes files named by GUID in downloadPath.
-			cand := filepath.Join(s.downloadDir, p.GUID)
-			if _, err := os.Stat(cand); err == nil {
-				savePath = cand
-			}
-		}
-		rec := s.events.UpsertDownload(events.DownloadRecord{
-			ID:            p.GUID,
-			GUID:          p.GUID,
-			State:         p.State,
-			TotalBytes:    int64(p.TotalBytes),
-			ReceivedBytes: int64(p.ReceivedBytes),
-			SavePath:      savePath,
-		})
-		kind := events.KindDownloadProgress
-		switch p.State {
-		case "completed":
-			kind = events.KindDownloadCompleted
-		case "canceled":
-			kind = events.KindDownloadFailed
-		}
-		s.events.Publish(events.Event{
-			Kind:       kind,
-			AgentID:    rec.AgentID,
-			SessionKey: rec.SessionKey,
-			TabID:      rec.TabID,
-			Data: map[string]any{
-				"download_id":    rec.ID,
-				"state":          rec.State,
-				"total_bytes":    rec.TotalBytes,
-				"received_bytes": rec.ReceivedBytes,
-				"save_path":      rec.SavePath,
-			},
-		})
+		s.handleDownloadProgress(params)
+
+	case "Target.targetCreated":
+		s.trackOpener(params)
+
+	case "Target.targetDestroyed":
+		s.forgetOpener(params)
 
 	case "Page.frameNavigated":
 		if !hasTab {
