@@ -370,3 +370,12 @@ def test_rebase_upstream_succeeds_with_hooks_enabled(tmp_path: Path) -> None:
     run = _run_script(repo, "rebase_upstream.py", "--no-fetch")
     assert run.returncode == 0, run.stdout + run.stderr
     assert _git(repo, "rev-parse", "master") == new_upstream
+
+
+def test_simulation_needs_no_git_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    repo = _init_stacked_repo(tmp_path)
+    _git(repo, "config", "--remove-section", "user")
+    _git(repo, "config", "user.useConfigOnly", "true")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
+    assert rebuild_main_squash(repo, dry_run=True)
