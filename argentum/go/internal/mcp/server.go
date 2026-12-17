@@ -99,7 +99,7 @@ type pendingAuth struct {
 
 type tabRuntimeState struct {
 	mu             sync.Mutex
-	refs           map[string]nodeRef // "e1" from page_snapshot, "d1" from dom_mirror
+	refs           map[string]nodeRef // "e1" from page_snapshot
 	netLogs        []netRequestEntry
 	consoleLogs    []consoleEntry
 	tracingData    []json.RawMessage
@@ -1263,17 +1263,6 @@ func (s *Server) syncTabDOMMirror(ctx context.Context, tab *session.Tab, prune b
 	}
 
 	rt.mu.Lock()
-	if rt.refs == nil {
-		rt.refs = make(map[string]nodeRef)
-	}
-	for k := range rt.refs {
-		if strings.HasPrefix(k, "d") {
-			delete(rt.refs, k)
-		}
-	}
-	for k, v := range res.Refs {
-		rt.refs[k] = nodeRef{backendID: v, session: firstNonEmpty(res.RefSessions[k], tab.SessionID)}
-	}
 	rt.domMirrorPath = path
 	rt.domMirrorRev = rev
 	rt.mu.Unlock()
@@ -1288,7 +1277,6 @@ func (s *Server) syncTabDOMMirror(ctx context.Context, tab *session.Tab, prune b
 		"revision": rev,
 		"lines":    res.Lines,
 		"bytes":    res.Bytes,
-		"refs":     len(res.Refs),
 		"live":     liveState,
 		"prune":    prune,
 		"readonly": true,
@@ -1350,11 +1338,6 @@ func (s *Server) clearTabDOMMirror(tabID string) string {
 	path := rt.domMirrorPath
 	rt.domMirrorPath = ""
 	rt.domMirrorLive = false
-	for k := range rt.refs {
-		if strings.HasPrefix(k, "d") {
-			delete(rt.refs, k)
-		}
-	}
 	rt.mu.Unlock()
 	if path != "" {
 		_ = dommirror.RemoveReadOnlyFile(path)

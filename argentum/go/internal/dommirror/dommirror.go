@@ -28,9 +28,6 @@ type CDPNode struct {
 	ContentDocument *CDPNode  `json:"contentDocument"`
 	TemplateContent *CDPNode  `json:"templateContent"`
 	FrameID         string    `json:"frameId"`
-
-	// SessionID is set on the document of an iframe that has its own CDP session.
-	SessionID string `json:"-"`
 }
 
 // Attribute returns the value of an attribute and whether the node has it.
@@ -68,14 +65,11 @@ type SerializeOptions struct {
 	Prune    bool
 }
 
-// SerializeResult holds the serialized XML bytes, d-prefixed element refs, and size metrics.
+// SerializeResult holds the serialized XML bytes and size metrics.
 type SerializeResult struct {
-	XML  []byte
-	Refs map[string]int64
-	// RefSessions holds the CDP session of each ref that is not in the page's own session.
-	RefSessions map[string]string
-	Lines       int
-	Bytes       int
+	XML   []byte
+	Lines int
+	Bytes int
 }
 
 const (
@@ -84,12 +78,9 @@ const (
 	maxSVGAttrBytes  = 160
 )
 
-// SerializeXML converts a CDP DOM tree into indented, well-formed XML 1.0 with data-ag-ref="dN" attributes.
+// SerializeXML converts a CDP DOM tree into indented, well-formed XML 1.0.
 func SerializeXML(root CDPNode, opts SerializeOptions) SerializeResult {
 	var buf bytes.Buffer
-	refs := make(map[string]int64)
-	refSessions := make(map[string]string)
-	refIdx := 0
 
 	buf.WriteString(`<?xml version="1.0" encoding="UTF-8"?>`)
 	buf.WriteByte('\n')
@@ -101,11 +92,8 @@ func SerializeXML(root CDPNode, opts SerializeOptions) SerializeResult {
 	))
 
 	w := &xmlWriter{
-		buf:         &buf,
-		refs:        refs,
-		refSessions: refSessions,
-		refIdx:      &refIdx,
-		prune:       opts.Prune,
+		buf:   &buf,
+		prune: opts.Prune,
 	}
 	w.writeNode(root, 0)
 	if buf.Len() > 0 && buf.Bytes()[buf.Len()-1] != '\n' {
@@ -115,21 +103,15 @@ func SerializeXML(root CDPNode, opts SerializeOptions) SerializeResult {
 	out := buf.Bytes()
 	lines := bytes.Count(out, []byte{'\n'})
 	return SerializeResult{
-		XML:         out,
-		Refs:        refs,
-		RefSessions: refSessions,
-		Lines:       lines,
-		Bytes:       len(out),
+		XML:   out,
+		Lines: lines,
+		Bytes: len(out),
 	}
 }
 
 type xmlWriter struct {
-	buf         *bytes.Buffer
-	refs        map[string]int64
-	refSessions map[string]string
-	session     string
-	refIdx      *int
-	prune       bool
+	buf   *bytes.Buffer
+	prune bool
 }
 
 func (w *xmlWriter) writeIndent(depth int) {
@@ -182,19 +164,7 @@ func (w *xmlWriter) writeNode(n CDPNode, depth int) {
 	w.buf.WriteByte('<')
 	w.buf.WriteString(tag)
 
-	if n.BackendNodeID > 0 {
-		*w.refIdx++
-		ref := fmt.Sprintf("d%d", *w.refIdx)
-		w.refs[ref] = n.BackendNodeID
-		if w.session != "" {
-			w.refSessions[ref] = w.session
-		}
-		w.buf.WriteString(` data-ag-ref="`)
-		w.buf.WriteString(ref)
-		w.buf.WriteByte('"')
-	}
-
-	seenAttrs := map[string]bool{"data-ag-ref": true}
+	seenAttrs := map[string]bool{}
 	for i := 0; i+1 < len(n.Attributes); i += 2 {
 		rawKey := n.Attributes[i]
 		rawVal := n.Attributes[i+1]
@@ -252,12 +222,7 @@ func (w *xmlWriter) writeNode(n CDPNode, depth int) {
 	w.buf.WriteString(">\n")
 	if n.ContentDocument != nil {
 		// An iframe's own children are only a fallback for browsers without iframes.
-		outer := w.session
-		if n.ContentDocument.SessionID != "" {
-			w.session = n.ContentDocument.SessionID
-		}
 		w.writeNode(*n.ContentDocument, depth+1)
-		w.session = outer
 	} else {
 		for _, ch := range n.Children {
 			w.writeNode(ch, depth+1)

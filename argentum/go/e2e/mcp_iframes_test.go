@@ -125,13 +125,9 @@ func TestMCP_Iframes(t *testing.T) {
 		t.Errorf("unexpected content in the mirror:\n%s", text)
 	}
 
-	// Refs from the mirror work in every frame, including through the scaled one.
+	// Selectors work in every frame, including through the scaled one.
 	for _, name := range frames {
-		ref := regexp.MustCompile(`<button data-ag-ref="(d\d+)" id="btn-` + name + `"`).FindStringSubmatch(text)
-		if ref == nil {
-			t.Fatalf("no ref for %s in:\n%s", name, text)
-		}
-		call("mouse_click", map[string]any{"ref": ref[1]}, nil)
+		call("mouse_click", map[string]any{"selector": "#btn-" + name}, nil)
 		call("wait_for", map[string]any{"text": "clicked-" + name}, nil)
 	}
 	// A live mirror follows changes inside iframes.
@@ -139,7 +135,7 @@ func TestMCP_Iframes(t *testing.T) {
 		eventually("live mirror of "+name, func() bool { return strings.Contains(readMirror(), ">clicked-"+name+"<") })
 	}
 
-	// So do refs from a snapshot, which indents each iframe's content.
+	// So do refs from page_snapshot, which indents each iframe's content.
 	var snap struct {
 		Snapshot string `json:"snapshot"`
 	}

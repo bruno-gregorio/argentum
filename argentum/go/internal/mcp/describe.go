@@ -6,14 +6,14 @@ const instructions = `Argentum is a Chromium browser. Each tab is a real page th
 Basic loop:
 1. tab_create opens a URL. Pass its tab_id to the other tools; without one they use your newest tab.
 2. page_snapshot lists what is on the page, with a ref such as e12 for each element. Use screenshot when the look matters.
-3. Act with mouse_click, key_press, and the other input tools. Prefer ref or selector to coordinates. Take a new snapshot after the page changes, because it replaces the old e refs.
+3. Act with mouse_click, key_press, and the other input tools. Prefer ref or selector to coordinates. Take a new snapshot after the page changes, because it replaces the old refs.
 4. wait_for waits for text or an element. navigate returns when the document is parsed, not when later content has loaded.
 
 Typing: click the field, then send one key_press step per character with input_sequence. key accepts any single character or a name such as Enter.
 
 Events: when a result ends with "pending_events", the page is waiting for you. Answer dialogs with dialog_handle, file pickers with file_chooser_respond, permissions with permission_respond, and logins with auth_respond. An open dialog blocks its page.
 
-Agents: your agent ID decides which tabs, downloads, and logins you have. Clients that send no ID are all the agent "default" and share them. With an ID of its own, an agent cannot use other agents' tabs. The first agent uses the browser's main profile, which keeps its logins; others get a temporary one without extensions, unless the server runs with --mcp-isolated, where all do.
+Agents: every agent and subagent opens its own tabs with tab_create and passes their tab_id in each call. Your agent ID decides which tabs, downloads, and logins you have. Clients that send no ID are all the agent "default" and share them. With an ID of its own, an agent cannot use other agents' tabs. The first agent uses the browser's main profile, which keeps its logins; others get a temporary one without extensions, unless the server runs with --mcp-isolated, where all do.
 
 Scripts: eval_js cannot see the page's own variables unless world is "page". network_requests and console_messages start recording at their first call, so call them before the action you want to observe.
 
@@ -29,7 +29,7 @@ const (
 var paramDocs = map[string]string{
 	"tab_id":     "Tab to use. Defaults to your newest tab, or a new one if you have none.",
 	"coord_unit": coordUnits,
-	"ref":        "Element ref from page_snapshot (e12) or dom_mirror (d12).",
+	"ref":        "Element ref from page_snapshot, such as e12.",
 	"selector":   "CSS selector. The first match is used, in the page first and then in its iframes.",
 	"x":          "Horizontal position. Not needed with ref or selector.",
 	"y":          "Vertical position. Not needed with ref or selector.",
