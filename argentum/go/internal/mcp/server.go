@@ -987,6 +987,7 @@ func (s *Server) handleRequest(ctx context.Context, ms *mcpSession, req RPCReque
 					"name":    "argentum-mcp",
 					"version": "1.0.0",
 				},
+				"instructions": instructions,
 			},
 		}
 
