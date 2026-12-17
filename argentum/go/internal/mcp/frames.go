@@ -527,6 +527,7 @@ func (s *Server) leaveFrame(ctx context.Context, ownerSession, frameID string, p
 
 // expandFrames fills in the documents of iframes that run in other processes.
 func (s *Server) expandFrames(ctx context.Context, sessionID string, root *dommirror.CDPNode) {
+	s.applyFormState(ctx, sessionID, root)
 	remote := s.childSessions(sessionID)
 	var walk func(n *dommirror.CDPNode)
 	walk = func(n *dommirror.CDPNode) {
@@ -558,6 +559,96 @@ func (s *Server) expandFrames(ctx context.Context, sessionID string, root *dommi
 		}
 	}
 	walk(root)
+}
+
+// applyFormState replaces the attributes form fields started with by their current state, which is not
+// part of the DOM tree. root must only hold nodes of the given session.
+func (s *Server) applyFormState(ctx context.Context, sessionID string, root *dommirror.CDPNode) {
+	fields := make(map[int64]*dommirror.CDPNode)
+	var walk func(n *dommirror.CDPNode)
+	walk = func(n *dommirror.CDPNode) {
+		switch strings.ToUpper(n.NodeName) {
+		case "INPUT", "TEXTAREA", "OPTION":
+			fields[n.BackendNodeID] = n
+		}
+		for i := range n.Children {
+			walk(&n.Children[i])
+		}
+		for i := range n.ShadowRoots {
+			walk(&n.ShadowRoots[i])
+		}
+		if n.ContentDocument != nil {
+			walk(n.ContentDocument)
+		}
+	}
+	walk(root)
+	if len(fields) == 0 {
+		return
+	}
+
+	type rareStrings struct {
+		Index []int `json:"index"`
+		Value []int `json:"value"`
+	}
+	var snap struct {
+		Documents []struct {
+			Nodes struct {
+				BackendNodeID  []int64     `json:"backendNodeId"`
+				TextValue      rareStrings `json:"textValue"`
+				InputValue     rareStrings `json:"inputValue"`
+				InputChecked   rareStrings `json:"inputChecked"`
+				OptionSelected rareStrings `json:"optionSelected"`
+			} `json:"nodes"`
+		} `json:"documents"`
+		Strings []string `json:"strings"`
+	}
+	if s.sendFrame(ctx, sessionID, "DOMSnapshot.captureSnapshot", map[string]any{"computedStyles": []string{}}, &snap) != nil {
+		return
+	}
+	for _, doc := range snap.Documents {
+		field := func(i int) *dommirror.CDPNode {
+			if i < 0 || i >= len(doc.Nodes.BackendNodeID) {
+				return nil
+			}
+			return fields[doc.Nodes.BackendNodeID[i]]
+		}
+		on := make(map[int64]bool)
+		for _, list := range [][]int{doc.Nodes.InputChecked.Index, doc.Nodes.OptionSelected.Index} {
+			for _, i := range list {
+				if f := field(i); f != nil {
+					on[f.BackendNodeID] = true
+				}
+			}
+		}
+		for _, id := range doc.Nodes.BackendNodeID {
+			if f := fields[id]; f != nil {
+				switch {
+				case strings.EqualFold(f.NodeName, "OPTION"):
+					f.SetAttribute("selected", "", on[id])
+				case strings.EqualFold(f.NodeName, "INPUT"):
+					f.SetAttribute("checked", "", on[id])
+				}
+			}
+		}
+		for _, values := range []rareStrings{doc.Nodes.InputValue, doc.Nodes.TextValue} {
+			for k, i := range values.Index {
+				f := field(i)
+				if f == nil || k >= len(values.Value) {
+					continue
+				}
+				value := ""
+				if v := values.Value[k]; v >= 0 && v < len(snap.Strings) {
+					value = snap.Strings[v]
+				}
+				old, has := f.Attribute("value")
+				kind, _ := f.Attribute("type")
+				if value == old || !has && (strings.EqualFold(kind, "checkbox") || strings.EqualFold(kind, "radio")) {
+					continue // Chromium reports "on" for a box without a value.
+				}
+				f.SetAttribute("value", value, true)
+			}
+		}
+	}
 }
 
 // isFrameElement excludes <html>, which also has a frame ID.

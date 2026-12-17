@@ -791,7 +791,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		}), nil
 	})
 
-	s.addTool("dom_mirror", "Write the tab's DOM to a read-only indented XML file and return its path. Elements have data-ag-ref attributes (d1 and up) that work as refs. The content of each iframe is nested in its tag.", map[string]any{
+	s.addTool("dom_mirror", "Write the tab's DOM to a read-only indented XML file and return its path. Elements have data-ag-ref attributes (d1 and up) that work as refs. The content of each iframe is nested in its tag. Form fields have their current value, checked, and selected attributes, not the ones the page started with.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id": map[string]any{"type": "string"},

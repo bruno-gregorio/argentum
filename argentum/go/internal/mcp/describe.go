@@ -74,7 +74,7 @@ var paramDocs = map[string]string{
 
 	"page_snapshot.include_boxes": "Add each element's position and size in CSS pixels, such as (x=8 y=8 w=100 h=20).",
 	"dom_mirror.action":           "sync (default) writes the file, clear deletes it.",
-	"dom_mirror.live":             "Keep the file up to date as the page changes.",
+	"dom_mirror.live":             "Also rewrite the file each time the page has had no changes for 200 ms. A page that keeps changing, such as a game, does not update it: use screenshot or stream_video_start there. Typing or ticking a box may not count as a change: call dom_mirror again.",
 	"dom_mirror.prune":            "Leave out scripts, styles, comments, and long data: URIs. Defaults to true.",
 	"dom_mirror.all":              "With action=clear, delete the files of all your tabs.",
 	"dom_query.selector":          "CSS selector.",
