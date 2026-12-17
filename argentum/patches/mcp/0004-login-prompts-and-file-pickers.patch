@@ -1,0 +1,772 @@
+--- a/chrome/browser/argentum/control_bridge.cc
++++ b/chrome/browser/argentum/control_bridge.cc
+@@ -23,24 +23,30 @@
+ #include <utility>
+ 
+ #include "base/base64.h"
++#include "base/files/file_path.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/json/json_reader.h"
+ #include "base/json/json_writer.h"
+ #include "base/logging.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/bind_post_task.h"
+ #include "base/task/thread_pool.h"
+ #include "base/time/time.h"
+ #include "chrome/browser/argentum/media_capture.h"
++#include "chrome/browser/file_system_access/file_system_access_permission_request_manager.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
++#include "chrome/browser/ui/login/login_handler.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "components/permissions/permission_util.h"
+ #include "components/tab_groups/tab_group_color.h"
+ #include "components/tab_groups/tab_group_id.h"
+ #include "components/tab_groups/tab_group_visual_data.h"
+ #include "components/viz/common/frame_sinks/copy_output_result.h"
++#include "content/public/browser/argentum_file_picker.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/devtools_agent_host.h"
+@@ -56,6 +62,9 @@
+ #include "ui/gfx/codec/jpeg_codec.h"
+ #include "ui/gfx/codec/png_codec.h"
+ #include "ui/gfx/codec/webp_codec.h"
++#include "ui/shell_dialogs/select_file_dialog.h"
++#include "ui/shell_dialogs/select_file_policy.h"
++#include "ui/shell_dialogs/selected_file_info.h"
+ 
+ namespace argentum {
+ 
+@@ -170,6 +179,12 @@
+   ~ObservedTab() override = default;
+ 
+   const std::string& target_id() const { return target_id_; }
++  bool agent_controlled() const { return agent_controlled_; }
++  void set_agent_controlled() { agent_controlled_ = true; }
++
++  void PrimaryPageChanged(content::Page& page) override {
++    bridge_->DismissPermissionPrompts(target_id_);
++  }
+ 
+   void OnAudioStateChanged(bool audible) override {
+     bridge_->NotifyWebContentsAudioChanged(web_contents());
+@@ -187,6 +202,90 @@
+  private:
+   raw_ptr<ControlBridge> bridge_;
+   std::string target_id_;
++  bool agent_controlled_ = false;
++};
++
++// Stands in for the native dialog of an intercepted File System Access picker
++// and waits for the automation client's "filePicker.respond".
++class ControlBridge::FilePickerDialog : public ui::SelectFileDialog {
++ public:
++  FilePickerDialog(Listener* listener,
++                   std::unique_ptr<ui::SelectFilePolicy> policy,
++                   std::string picker_id,
++                   std::string target_id)
++      : ui::SelectFileDialog(listener, std::move(policy)),
++        picker_id_(std::move(picker_id)),
++        target_id_(std::move(target_id)) {}
++
++  bool multiple() const { return type_ == SELECT_OPEN_MULTI_FILE; }
++
++  // The listener deletes itself, so the caller must hold a reference.
++  void Respond(const std::vector<base::FilePath>& paths) {
++    if (!listener_) {
++      return;
++    }
++    if (paths.empty()) {
++      listener_->FileSelectionCanceled();
++    } else if (multiple()) {
++      std::vector<ui::SelectedFileInfo> files;
++      for (const base::FilePath& path : paths) {
++        files.emplace_back(path);
++      }
++      listener_->MultiFilesSelected(files);
++    } else {
++      listener_->FileSelected(ui::SelectedFileInfo(paths.front()), 0);
++    }
++  }
++
++  // ui::BaseShellDialog:
++  bool IsRunning(gfx::NativeWindow owning_window) const override {
++    return !!listener_;
++  }
++  void ListenerDestroyed() override {
++    listener_ = nullptr;
++    ControlBridge::GetInstance()->NotifyFilePickerClosed(picker_id_);
++  }
++
++ private:
++  ~FilePickerDialog() override = default;
++
++  // ui::SelectFileDialog:
++  void SelectFileImpl(Type type,
++                      const std::u16string& title,
++                      const base::FilePath& default_path,
++                      const FileTypeInfo* file_types,
++                      int file_type_index,
++                      const base::FilePath::StringType& default_extension,
++                      gfx::NativeWindow owning_window,
++                      const GURL* caller) override {
++    type_ = type;
++    base::DictValue ev;
++    ev.Set("picker_id", picker_id_);
++    ev.Set("target_id", target_id_);
++    switch (type) {
++      case SELECT_SAVEAS_FILE:
++        ev.Set("mode", "save");
++        if (!default_path.EndsWithSeparator()) {
++          ev.Set("suggested_name", default_path.BaseName().AsUTF8Unsafe());
++        }
++        break;
++      case SELECT_FOLDER:
++        ev.Set("mode", "directory");
++        break;
++      case SELECT_OPEN_MULTI_FILE:
++        ev.Set("mode", "selectMultiple");
++        break;
++      default:
++        ev.Set("mode", "selectSingle");
++        break;
++    }
++    ControlBridge::GetInstance()->EmitEvent("filePicker.opened", std::move(ev));
++  }
++  bool HasMultipleFileTypeChoicesImpl() override { return false; }
++
++  Type type_ = SELECT_NONE;
++  const std::string picker_id_;
++  const std::string target_id_;
+ };
+ 
+ // static
+@@ -295,6 +394,68 @@
+   }
+ #endif
+ 
++  LoginHandler::SetArgentumObserver(base::BindRepeating(
++      &ControlBridge::OnLoginHandlerChanged, base::Unretained(this)));
++  content::SetArgentumFilePickerFactory(base::BindRepeating(
++      [](ControlBridge* bridge, content::WebContents* wc,
++         ui::SelectFileDialog::Listener* listener,
++         std::unique_ptr<ui::SelectFilePolicy> policy)
++          -> scoped_refptr<ui::SelectFileDialog> {
++        if (!wc || !bridge->HasClients()) {
++          return nullptr;
++        }
++        std::string picker_id =
++            "picker-" + base::NumberToString(++bridge->next_prompt_id_);
++        auto dialog = base::MakeRefCounted<FilePickerDialog>(
++            listener, std::move(policy), picker_id,
++            content::DevToolsAgentHost::GetOrCreateFor(wc)->GetId());
++        bridge->pending_pickers_[picker_id] = dialog;
++        return dialog;
++      },
++      base::Unretained(this)));
++  FileSystemAccessPermissionRequestManager::SetArgentumHandler(
++      base::BindRepeating(
++          [](ControlBridge* bridge, content::WebContents* wc,
++             const FileSystemAccessPermissionRequestManager::RequestData& data,
++             base::RepeatingCallback<void(permissions::PermissionAction)>
++                 respond) {
++            // Only an agent's tab: a person answers the dialog in their own.
++            auto tab = bridge->observed_tabs_.find(wc);
++            if (tab == bridge->observed_tabs_.end() ||
++                !tab->second->agent_controlled() || !bridge->HasClients()) {
++              return false;
++            }
++            using Access = FileSystemAccessPermissionRequestManager::Access;
++            base::ListValue paths;
++            bool write = false;
++            for (const auto& file : data.file_request_data) {
++              paths.Append(file.path_info.path.AsUTF8Unsafe());
++              write |= file.access != Access::kRead;
++            }
++            std::string permission_id =
++                "permission-" +
++                base::NumberToString(++bridge->next_prompt_id_);
++            base::DictValue ev;
++            ev.Set("permission_id", permission_id);
++            ev.Set("target_id", tab->second->target_id());
++            ev.Set("origin", data.origin.Serialize());
++            ev.Set("access", write ? "readwrite" : "read");
++            ev.Set("paths", std::move(paths));
++            bridge->pending_permissions_[permission_id] = {
++                tab->second->target_id(),
++                base::BindRepeating(
++                    [](base::RepeatingCallback<void(
++                           permissions::PermissionAction)> cb,
++                       bool granted) {
++                      cb.Run(granted ? permissions::PermissionAction::GRANTED
++                                     : permissions::PermissionAction::DISMISSED);
++                    },
++                    std::move(respond))};
++            bridge->EmitEvent("permission.requested", std::move(ev));
++            return true;
++          },
++          base::Unretained(this)));
++
+   running_.store(true);
+   io_thread_ = std::make_unique<base::DelegateSimpleThread>(
+       this, "ArgentumControlBridgeIO");
+@@ -305,6 +466,17 @@
+   if (!running_.exchange(false)) {
+     return;
+   }
++  LoginHandler::SetArgentumObserver({});
++  content::SetArgentumFilePickerFactory({});
++  FileSystemAccessPermissionRequestManager::SetArgentumHandler({});
++  pending_permissions_.clear();
++  pending_logins_.clear();
++  // Answering removes the entry through ListenerDestroyed().
++  while (!pending_pickers_.empty()) {
++    auto dialog = std::move(pending_pickers_.extract(pending_pickers_.begin())
++                                .mapped());
++    dialog->Respond({});
++  }
+ #if !BUILDFLAG(IS_WIN)
+   if (wake_pipe_[1] >= 0) {
+     const char b = 1;
+@@ -621,6 +793,21 @@
+     return;
+   }
+ 
++  if (method == "auth.respond") {
++    RespondToLogin(client_fd, id, params);
++    return;
++  }
++
++  if (method == "permission.respond") {
++    RespondToPermission(client_fd, id, params);
++    return;
++  }
++
++  if (method == "filePicker.respond") {
++    RespondToFilePicker(client_fd, id, params);
++    return;
++  }
++
+   if (method == "tab.syncGroup") {
+     const base::ListValue* target_ids = params.FindList("targetIds");
+     const std::string* title = params.FindString("title");
+@@ -699,6 +886,12 @@
+   }
+   EnsureObserved(wc, *target_id);
+ 
++  if (method == "tab.setAgentControlled") {
++    observed_tabs_[wc]->set_agent_controlled();
++    SendReply(client_fd, id, base::Value(base::DictValue()));
++    return;
++  }
++
+   if (method == "tab.setMuted") {
+     const bool muted = params.FindBool("muted").value_or(false);
+     wc->SetAudioMuted(muted);
+@@ -950,6 +1143,139 @@
+   SendError(client_fd, id, -32601, "unknown ControlBridge method: " + method);
+ }
+ 
++bool ControlBridge::HasClients() {
++  base::AutoLock lock(clients_mu_);
++  return !client_fds_.empty();
++}
++
++void ControlBridge::OnLoginHandlerChanged(LoginHandler* handler, bool shown) {
++  if (!shown) {
++    auto it = std::ranges::find(pending_logins_, handler,
++                                [](const auto& entry) {
++                                  return entry.second.get();
++                                });
++    if (it != pending_logins_.end()) {
++      base::DictValue ev;
++      ev.Set("auth_id", it->first);
++      pending_logins_.erase(it);
++      EmitEvent("auth.dismissed", std::move(ev));
++    }
++    return;
++  }
++
++  content::WebContents* wc = handler->web_contents();
++  if (!wc) {
++    return;
++  }
++  const net::AuthChallengeInfo& info = handler->auth_info();
++  std::string auth_id = "auth-" + base::NumberToString(++next_prompt_id_);
++  pending_logins_[auth_id] = handler;
++  base::DictValue ev;
++  ev.Set("auth_id", auth_id);
++  ev.Set("target_id", content::DevToolsAgentHost::GetOrCreateFor(wc)->GetId());
++  ev.Set("origin", info.challenger.Serialize());
++  ev.Set("realm", info.realm);
++  ev.Set("scheme", info.scheme);
++  ev.Set("is_proxy", info.is_proxy);
++  EmitEvent("auth.required", std::move(ev));
++}
++
++void ControlBridge::RespondToLogin(SocketHandle client_fd,
++                                   int64_t id,
++                                   const base::DictValue& params) {
++  const std::string* auth_id = params.FindString("authId");
++  auto it = auth_id ? pending_logins_.find(*auth_id) : pending_logins_.end();
++  if (it == pending_logins_.end()) {
++    SendError(client_fd, id, -32004, "login prompt is no longer open");
++    return;
++  }
++  LoginHandler* handler = it->second;
++  pending_logins_.erase(it);
++
++  // Either call may delete `handler`.
++  if (params.FindBool("cancel").value_or(false)) {
++    handler->CancelAuth(/*notify_others=*/true);
++  } else {
++    const std::string* username = params.FindString("username");
++    const std::string* password = params.FindString("password");
++    handler->SetAuth(base::UTF8ToUTF16(username ? *username : ""),
++                     base::UTF8ToUTF16(password ? *password : ""));
++  }
++  SendReply(client_fd, id, base::Value(base::DictValue()));
++}
++
++void ControlBridge::RespondToFilePicker(SocketHandle client_fd,
++                                        int64_t id,
++                                        const base::DictValue& params) {
++  const std::string* picker_id = params.FindString("pickerId");
++  auto it =
++      picker_id ? pending_pickers_.find(*picker_id) : pending_pickers_.end();
++  if (it == pending_pickers_.end()) {
++    SendError(client_fd, id, -32004, "file picker is no longer open");
++    return;
++  }
++  std::vector<base::FilePath> paths;
++  if (const base::ListValue* list = params.FindList("paths")) {
++    for (const base::Value& value : *list) {
++      if (const std::string* path = value.GetIfString()) {
++        paths.push_back(base::FilePath::FromUTF8Unsafe(*path));
++      }
++    }
++  }
++  if (paths.size() > 1 && !it->second->multiple()) {
++    SendError(client_fd, id, -32602, "this file picker accepts one path");
++    return;
++  }
++  scoped_refptr<FilePickerDialog> dialog = std::move(it->second);
++  pending_pickers_.erase(it);
++  dialog->Respond(paths);
++  SendReply(client_fd, id, base::Value(base::DictValue()));
++}
++
++void ControlBridge::RespondToPermission(SocketHandle client_fd,
++                                        int64_t id,
++                                        const base::DictValue& params) {
++  const std::string* permission_id = params.FindString("permissionId");
++  auto it = permission_id ? pending_permissions_.find(*permission_id)
++                          : pending_permissions_.end();
++  if (it == pending_permissions_.end()) {
++    SendError(client_fd, id, -32004, "permission request is no longer open");
++    return;
++  }
++  auto respond = std::move(it->second.respond);
++  pending_permissions_.erase(it);
++  respond.Run(params.FindBool("granted").value_or(false));
++  SendReply(client_fd, id, base::Value(base::DictValue()));
++}
++
++void ControlBridge::DismissPermissionPrompts(const std::string& target_id) {
++  std::vector<base::RepeatingCallback<void(bool)>> dismissed;
++  for (auto it = pending_permissions_.begin();
++       it != pending_permissions_.end();) {
++    if (it->second.target_id != target_id) {
++      ++it;
++      continue;
++    }
++    base::DictValue ev;
++    ev.Set("permission_id", it->first);
++    EmitEvent("permission.closed", std::move(ev));
++    dismissed.push_back(std::move(it->second.respond));
++    it = pending_permissions_.erase(it);
++  }
++  for (auto& respond : dismissed) {
++    respond.Run(false);
++  }
++}
++
++void ControlBridge::NotifyFilePickerClosed(const std::string& picker_id) {
++  if (!pending_pickers_.erase(picker_id)) {
++    return;
++  }
++  base::DictValue ev;
++  ev.Set("picker_id", picker_id);
++  EmitEvent("filePicker.closed", std::move(ev));
++}
++
+ content::WebContents* ControlBridge::FindWebContentsByTargetId(
+     const std::string& target_id) {
+   auto host = content::DevToolsAgentHost::GetForId(target_id);
+@@ -977,6 +1303,7 @@
+ }
+ 
+ void ControlBridge::NotifyWebContentsDestroyed(const std::string& target_id) {
++  DismissPermissionPrompts(target_id);
+   for (auto it = observed_tabs_.begin(); it != observed_tabs_.end();) {
+     if (it->second->target_id() == target_id) {
+       it = observed_tabs_.erase(it);
+--- a/chrome/browser/argentum/control_bridge.h
++++ b/chrome/browser/argentum/control_bridge.h
+@@ -12,13 +12,17 @@
+ #include <string>
+ #include <vector>
+ 
++#include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/scoped_refptr.h"
+ #include "base/no_destructor.h"
+ #include "base/synchronization/lock.h"
+ #include "base/threading/simple_thread.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
+ 
++class LoginHandler;
++
+ namespace content {
+ class WebContents;
+ }
+@@ -53,10 +57,13 @@
+ 
+   void NotifyWebContentsAudioChanged(content::WebContents* wc);
+   void NotifyWebContentsDestroyed(const std::string& target_id);
++  void DismissPermissionPrompts(const std::string& target_id);
++  void NotifyFilePickerClosed(const std::string& picker_id);
+ 
+  private:
+   friend class base::NoDestructor<ControlBridge>;
+   class ObservedTab;
++  class FilePickerDialog;
+ 
+   ControlBridge();
+   ~ControlBridge() override;
+@@ -77,6 +84,19 @@
+                  const std::string& message);
+   void WriteLineToClient(SocketHandle client_fd, const std::string& line);
+ 
++  bool HasClients();
++  void OnLoginHandlerChanged(LoginHandler* handler, bool shown);
++  void RespondToLogin(SocketHandle client_fd,
++                      int64_t id,
++                      const base::DictValue& params);
++  void RespondToFilePicker(SocketHandle client_fd,
++                           int64_t id,
++                           const base::DictValue& params);
++
++  void RespondToPermission(SocketHandle client_fd,
++                           int64_t id,
++                           const base::DictValue& params);
++
+   void EnsureObserved(content::WebContents* wc, const std::string& target_id);
+   content::WebContents* FindWebContentsByTargetId(const std::string& target_id);
+ 
+@@ -100,6 +120,14 @@
+   std::map<std::string, std::string> video_stream_targets_;
+   std::map<std::string, std::string> audio_stream_targets_;
+   std::map<content::WebContents*, std::unique_ptr<ObservedTab>> observed_tabs_;
++  std::map<std::string, raw_ptr<LoginHandler>> pending_logins_;
++  std::map<std::string, scoped_refptr<FilePickerDialog>> pending_pickers_;
++  struct PendingPermission {
++    std::string target_id;
++    base::RepeatingCallback<void(bool granted)> respond;
++  };
++  std::map<std::string, PendingPermission> pending_permissions_;
++  int next_prompt_id_ = 0;
+ };
+ 
+ }  // namespace argentum
+--- a/chrome/browser/file_system_access/file_system_access_permission_request_manager.cc
++++ b/chrome/browser/file_system_access/file_system_access_permission_request_manager.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/command_line.h"
+ #include "base/functional/bind.h"
++#include "base/no_destructor.h"
+ #include "chrome/browser/ui/file_system_access/file_system_access_dialogs.h"
+ #include "chrome/browser/ui/file_system_access/file_system_access_permission_dialog.h"
+ #include "components/permissions/permission_util.h"
+@@ -54,8 +55,22 @@
+              b.file_request_data[0].handle_type;
+ }
+ 
++FileSystemAccessPermissionRequestManager::ArgentumHandler&
++GetArgentumHandler() {
++  static base::NoDestructor<
++      FileSystemAccessPermissionRequestManager::ArgentumHandler>
++      handler;
++  return *handler;
++}
++
+ }  // namespace
+ 
++// static
++void FileSystemAccessPermissionRequestManager::SetArgentumHandler(
++    ArgentumHandler handler) {
++  GetArgentumHandler() = std::move(handler);
++}
++
+ struct FileSystemAccessPermissionRequestManager::Request {
+   Request(
+       RequestData data,
+@@ -195,6 +210,15 @@
+     return;
+   }
+ 
++  if (GetArgentumHandler() &&
++      GetArgentumHandler().Run(
++          web_contents(), current_request_->data,
++          base::BindRepeating(&FileSystemAccessPermissionRequestManager::
++                                  OnPermissionDialogResult,
++                              weak_factory_.GetWeakPtr()))) {
++    return;
++  }
++
+   switch (current_request_->data.request_type) {
+     case RequestType::kNewPermission:
+       ShowFileSystemAccessPermissionDialog(
+--- a/chrome/browser/file_system_access/file_system_access_permission_request_manager.h
++++ b/chrome/browser/file_system_access/file_system_access_permission_request_manager.h
+@@ -105,6 +105,14 @@
+       base::OnceCallback<void(permissions::PermissionAction result)> callback,
+       base::ScopedClosureRunner fullscreen_block);
+ 
++  // Offers each request to `handler` before showing a dialog. Returning true
++  // takes it over: the handler must then run the callback.
++  using ArgentumHandler = base::RepeatingCallback<bool(
++      content::WebContents* web_contents,
++      const RequestData& request,
++      base::RepeatingCallback<void(permissions::PermissionAction)> respond)>;
++  static void SetArgentumHandler(ArgentumHandler handler);
++
+   // Do NOT use this method in production code. Use this method in browser
+   // tests that need to accept or deny permissions when requested in
+   // JavaScript. Your test needs to call this before permission is requested,
+--- a/chrome/browser/ui/login/login_handler.cc
++++ b/chrome/browser/ui/login/login_handler.cc
+@@ -61,6 +61,11 @@
+   return *instance;
+ }
+ 
++LoginHandler::ArgentumObserver& GetArgentumObserver() {
++  static base::NoDestructor<LoginHandler::ArgentumObserver> observer;
++  return *observer;
++}
++
+ }  // namespace
+ 
+ // ----------------------------------------------------------------------------
+@@ -73,7 +78,16 @@
+   CHECK(model, base::NotFatalUntil::M162);
+ }
+ 
++// static
++void LoginHandler::SetArgentumObserver(ArgentumObserver observer) {
++  GetArgentumObserver() = std::move(observer);
++}
++
+ LoginHandler::~LoginHandler() {
++  if (GetArgentumObserver()) {
++    GetArgentumObserver().Run(this, /*shown=*/false);
++  }
++
+   auto& login_handlers = GetAllLoginHandlers();
+   for (auto it = login_handlers.begin(); it != login_handlers.end(); ++it) {
+     if (it->get() == this) {
+@@ -422,6 +436,9 @@
+   }
+   if (success) {
+     NotifyAuthNeeded();
++    if (GetArgentumObserver()) {
++      GetArgentumObserver().Run(this, /*shown=*/true);
++    }
+   } else {
+     // CancelAuth results in synchronous destruction of `this`. As building the
+     // view happens synchronously, we dispatch the cancellation to avoid
+--- a/chrome/browser/ui/login/login_handler.h
++++ b/chrome/browser/ui/login/login_handler.h
+@@ -60,6 +60,12 @@
+   // Call after `Create()` to show the dialog.
+   void ShowLoginPrompt(const GURL& request_url);
+ 
++  // Runs with `shown` true once a prompt is up, and false when
++  // the handler goes away.
++  using ArgentumObserver =
++      base::RepeatingCallback<void(LoginHandler* handler, bool shown)>;
++  static void SetArgentumObserver(ArgentumObserver observer);
++
+   // Exposed for testing.
+   static std::vector<LoginHandler*> GetAllLoginHandlersForTest();
+ 
+--- a/content/browser/file_system_access/file_system_access_manager_impl.cc
++++ b/content/browser/file_system_access/file_system_access_manager_impl.cc
+@@ -943,6 +943,8 @@
+       GetAndMoveAcceptsTypesInfo(options->type_specific_options),
+       std::move(title), std::move(default_directory),
+       std::move(suggested_name_path));
++  file_system_chooser_options.set_argentum_intercepted(
++      options->argentum_intercepted);
+ 
+   if (!auto_file_picker_results_for_test_.empty()) {
+     DidChooseEntries(
+--- a/content/browser/file_system_access/file_system_chooser.cc
++++ b/content/browser/file_system_access/file_system_chooser.cc
+@@ -16,11 +16,13 @@
+ #include "base/i18n/file_util_icu.h"
+ #include "base/i18n/rtl.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/no_destructor.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
+ #include "content/browser/file_system_access/file_system_access_error.h"
++#include "content/public/browser/argentum_file_picker.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/content_browser_client.h"
+ #include "content/public/browser/render_frame_host.h"
+@@ -373,6 +375,17 @@
+ }
+ }  // namespace
+ 
++namespace {
++ArgentumFilePickerFactory& GetArgentumFilePickerFactory() {
++  static base::NoDestructor<ArgentumFilePickerFactory> factory;
++  return *factory;
++}
++}  // namespace
++
++void SetArgentumFilePickerFactory(ArgentumFilePickerFactory factory) {
++  GetArgentumFilePickerFactory() = std::move(factory);
++}
++
+ // static
+ void FileSystemChooser::CreateAndShow(
+     RenderFrameHost* render_frame_host,
+@@ -409,9 +422,17 @@
+   auto* listener =
+       new FileSystemChooser(options.type(), std::move(callback),
+                             std::move(scoped_objects), std::move(canceller));
+-  listener->dialog_ = ui::SelectFileDialog::Create(
+-      listener,
+-      GetContentClient()->browser()->CreateSelectFilePolicy(web_contents));
++  if (options.argentum_intercepted()) {
++    if (const auto& factory = GetArgentumFilePickerFactory()) {
++      listener->dialog_ = factory.Run(
++          web_contents, listener,
++          GetContentClient()->browser()->CreateSelectFilePolicy(web_contents));
++    }
++  } else {
++    listener->dialog_ = ui::SelectFileDialog::Create(
++        listener,
++        GetContentClient()->browser()->CreateSelectFilePolicy(web_contents));
++  }
+ 
+   // In content_shell --run-web-tests, there might be no dialog available. In
+   // that case just abort.
+--- a/content/browser/file_system_access/file_system_chooser.h
++++ b/content/browser/file_system_access/file_system_chooser.h
+@@ -58,6 +58,10 @@
+     const std::u16string& title() const { return title_; }
+     const base::FilePath& default_path() const { return default_path_; }
+     int default_file_type_index() const { return default_file_type_index_; }
++    bool argentum_intercepted() const { return argentum_intercepted_; }
++    void set_argentum_intercepted(bool intercepted) {
++      argentum_intercepted_ = intercepted;
++    }
+ 
+    private:
+     base::FilePath ResolveSuggestedNameExtension(
+@@ -67,6 +71,7 @@
+     ui::SelectFileDialog::Type type_;
+     ui::SelectFileDialog::FileTypeInfo file_types_;
+     int default_file_type_index_ = 0;
++    bool argentum_intercepted_ = false;
+ #if BUILDFLAG(IS_ANDROID)
+     std::vector<std::u16string> mime_types_;
+ #endif
+--- a/content/public/browser/BUILD.gn
++++ b/content/public/browser/BUILD.gn
+@@ -32,6 +32,7 @@
+     "active_url_message_filter.h",
+     "allow_service_worker_result.cc",
+     "allow_service_worker_result.h",
++    "argentum_file_picker.h",
+     "anchor_element_preconnect_delegate.h",
+     "attribution_data_model.cc",
+     "attribution_data_model.h",
+--- a/third_party/blink/public/mojom/file_system_access/file_system_access_manager.mojom
++++ b/third_party/blink/public/mojom/file_system_access/file_system_access_manager.mojom
+@@ -90,6 +90,8 @@
+   TypeSpecificFilePickerOptionsUnion type_specific_options;
+   string starting_directory_id;
+   FilePickerStartInOptionsUnion? start_in_options;
++  // Set when a DevTools client intercepts file choosers for this page.
++  [MinVersion=1] bool argentum_intercepted = false;
+ };
+ 
+ // Interface provided by the browser to the renderer as main entry point to the
+--- a/third_party/blink/renderer/modules/file_system_access/global_file_system_access.cc
++++ b/third_party/blink/renderer/modules/file_system_access/global_file_system_access.cc
+@@ -258,12 +258,14 @@
+   bool canceled = false;
+   probe::FileChooserOpened(window.GetFrame(), /*element=*/nullptr, multiple,
+                            &suppressed, &canceled);
+-  if (suppressed || canceled) {
+-    exception_state.ThrowDOMException(
++  if (canceled) {
++    resolver->RejectWithDOMException(
+         DOMExceptionCode::kAbortError,
+         "Intercepted by Page.setInterceptFileChooserDialog().");
+     return;
+   }
++  // The browser process hands an intercepted picker to the automation client.
++  options->argentum_intercepted = suppressed;
+ 
+   FileSystemAccessManager::From(resolver->GetExecutionContext())
+       ->ChooseEntries(
+--- /dev/null
++++ b/content/public/browser/argentum_file_picker.h
+@@ -0,0 +1,34 @@
++// Copyright 2026 The Argentum Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CONTENT_PUBLIC_BROWSER_ARGENTUM_FILE_PICKER_H_
++#define CONTENT_PUBLIC_BROWSER_ARGENTUM_FILE_PICKER_H_
++
++#include <memory>
++
++#include "base/functional/callback.h"
++#include "base/memory/scoped_refptr.h"
++#include "content/common/content_export.h"
++#include "ui/shell_dialogs/select_file_dialog.h"
++#include "ui/shell_dialogs/select_file_policy.h"
++
++namespace content {
++
++class WebContents;
++
++// Creates the dialog answering a File System Access picker that a DevTools
++// client intercepted with Page.setInterceptFileChooserDialog. Returning null
++// aborts the picker, which is also what happens when no factory is set.
++using ArgentumFilePickerFactory =
++    base::RepeatingCallback<scoped_refptr<ui::SelectFileDialog>(
++        WebContents* web_contents,
++        ui::SelectFileDialog::Listener* listener,
++        std::unique_ptr<ui::SelectFilePolicy> policy)>;
++
++CONTENT_EXPORT void SetArgentumFilePickerFactory(
++    ArgentumFilePickerFactory factory);
++
++}  // namespace content
++
++#endif  // CONTENT_PUBLIC_BROWSER_ARGENTUM_FILE_PICKER_H_

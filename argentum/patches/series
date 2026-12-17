@@ -22,3 +22,4 @@ foreground-tabs/0008-headless-window-parity.patch
 mcp/0001-add-argentum-control-bridge.patch
 mcp/0002-add-on-demand-viz-video-and-audio-loopback.patch
 mcp/0003-share-single-window-across-browser-contexts.patch
+mcp/0004-login-prompts-and-file-pickers.patch

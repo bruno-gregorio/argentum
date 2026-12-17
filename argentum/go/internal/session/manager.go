@@ -342,6 +342,7 @@ func (m *Manager) CreateTabWithIsolation(ctx context.Context, agentID, sessionKe
 		_, _ = m.browser.Send(ctx, cdpSessionID, "DOM.enable", nil)
 		_, _ = m.browser.Send(ctx, cdpSessionID, "Accessibility.enable", nil)
 		_, _ = m.browser.Send(ctx, cdpSessionID, "Page.setInterceptFileChooserDialog", map[string]any{"enabled": true})
+		_ = m.ctrl.SetAgentControlled(ctx, targetID)
 
 		if urlToOpen != "about:blank" {
 			_, _ = m.browser.Send(ctx, cdpSessionID, "Page.navigate", map[string]any{"url": urlToOpen})

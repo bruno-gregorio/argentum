@@ -253,6 +253,13 @@ func (c *Client) SetTabMuted(ctx context.Context, targetID string, muted bool) e
 	return err
 }
 
+// SetAgentControlled sends a tab's browser-level file permission prompts to this client instead of
+// showing them in the window.
+func (c *Client) SetAgentControlled(ctx context.Context, targetID string) error {
+	_, err := c.Call(ctx, "tab.setAgentControlled", map[string]any{"targetId": targetID})
+	return err
+}
+
 func (c *Client) GetTabAudioState(ctx context.Context, targetID string) (TabAudioState, error) {
 	raw, err := c.Call(ctx, "tab.getAudioState", map[string]any{"targetId": targetID})
 	if err != nil {
