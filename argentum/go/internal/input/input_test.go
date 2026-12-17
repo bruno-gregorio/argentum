@@ -42,8 +42,8 @@ func (m *mockDispatcher) RelativeMouseMove(_ context.Context, _ string, dx, dy f
 }
 
 func TestResolveKeyAndCoordsPercent(t *testing.T) {
-	spec := ResolveKey("KeyW")
-	if spec.Code != "KeyW" || spec.Key != "w" || spec.WindowsVirtualKeyCode != 87 {
+	spec, err := ResolveKey("KeyW")
+	if err != nil || spec.Code != "KeyW" || spec.Key != "w" || spec.WindowsVirtualKeyCode != 87 {
 		t.Fatalf("unexpected KeyW spec: %+v", spec)
 	}
 	x, y, err := ResolveCoords(50, 25, "percent", 1280, 720)
@@ -212,5 +212,58 @@ func TestDragSpeedParsingTimingAndExecution(t *testing.T) {
 	slowElapsed := time.Since(t1)
 	if slowElapsed < 150*time.Millisecond || slowElapsed <= instElapsed {
 		t.Fatalf("expected slow drag (%v) noticeably slower than instant (%v)", slowElapsed, instElapsed)
+	}
+}
+
+func TestResolveKeyTypesEveryCharacter(t *testing.T) {
+	for r := rune(' '); r <= '~'; r++ {
+		spec, err := ResolveKey(string(r))
+		if err != nil || spec.Text != string(r) || spec.Key != string(r) || spec.Code == "" || spec.WindowsVirtualKeyCode == 0 {
+			t.Errorf("ResolveKey(%q) = %+v, %v", r, spec, err)
+		}
+	}
+	for _, ch := range []string{"é", "ç", "ã", "€", "日", "😀"} {
+		if spec, err := ResolveKey(ch); err != nil || spec.Text != ch || spec.Key != ch {
+			t.Errorf("ResolveKey(%q) = %+v, %v", ch, spec, err)
+		}
+	}
+	if spec, _ := ResolveKey("!"); spec.Code != "Digit1" || spec.ImpliedModifiers != ModShift {
+		t.Errorf("! should be Shift+Digit1, got %+v", spec)
+	}
+	for _, bad := range []string{"", "Entr", "hello", "KeyÉ"} {
+		if spec, err := ResolveKey(bad); err == nil {
+			t.Errorf("ResolveKey(%q) = %+v, want an error", bad, spec)
+		}
+	}
+}
+
+func TestKeyPressModifiers(t *testing.T) {
+	disp := &mockDispatcher{}
+	eng := NewEngine(disp)
+	tab := TabRef{TabID: "t1", TargetID: "tgt1", CDPSessionID: "s1"}
+	ctx := context.Background()
+
+	press := func(key string, mods ...string) map[string]any {
+		t.Helper()
+		disp.mu.Lock()
+		disp.calls = nil
+		disp.mu.Unlock()
+		if err := eng.KeyPress(ctx, tab, key, mods, 0, 0); err != nil {
+			t.Fatalf("KeyPress(%q): %v", key, err)
+		}
+		return disp.calls[0].Params
+	}
+	for _, tc := range []struct{ key, want string }{{"a", "A"}, {"KeyB", "B"}, {"1", "!"}, {"/", "?"}, {"NumpadSubtract", "-"}} {
+		if got := press(tc.key, "shift"); got["text"] != tc.want || got["key"] != tc.want {
+			t.Errorf("Shift+%s typed %v", tc.key, got)
+		}
+	}
+
+	press("a", "ctrl")
+	if err := eng.MouseMove(ctx, tab, 1, 1, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if mods := disp.calls[len(disp.calls)-1].Params["modifiers"]; mods != float64(0) {
+		t.Errorf("Ctrl from a finished key press leaked into the mouse: modifiers=%v", mods)
 	}
 }
