@@ -48,7 +48,7 @@ func main() {
 
 	ensureServer := ensureMCPServerForStdio
 	if p := spec.Options.Project; p != nil {
-		if err := p.Claim(); err != nil {
+		if err := os.MkdirAll(p.UserDataDir, 0o700); err != nil {
 			fmt.Fprintf(os.Stderr, "argentum: %v\n", err)
 			os.Exit(1)
 		}
@@ -178,7 +178,7 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 	if p := opts.Project; p != nil {
 		lock, running, err := lockProject(p)
 		if err == nil && lock == nil {
-			if err = checkRunning(running, opts); err == nil {
+			if err = checkRunning(running, opts, os.Stderr); err == nil {
 				return handOffToRunning(running.Port, chromeArgs, os.Stderr)
 			}
 		}
@@ -223,6 +223,10 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 		}
 	}
 
+	configFile := ""
+	if opts.Project != nil {
+		configFile = opts.Project.Path
+	}
 	discoveryDir := resolveDiscoveryDir(opts)
 	_ = os.MkdirAll(discoveryDir, 0o755)
 	chromeArgs = withHeadlessScreen(withHeadlessFallback(chromeArgs, spec.Env, discoveryDir, os.Stderr))
@@ -324,6 +328,7 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 			BaseURL:       baseURL,
 			ControlSocket: controlSocket,
 			Headless:      hasSwitch(chromeArgs, "headless"),
+			ConfigFile:    configFile,
 			StartedAt:     time.Now().UTC(),
 		})
 		fmt.Fprintf(os.Stderr, "argentum: MCP server listening on %s\n", mcpURL)

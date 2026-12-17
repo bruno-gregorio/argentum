@@ -151,15 +151,16 @@ func TestProjectConfig(t *testing.T) {
 		t.Fatalf("--headed on a headless instance: %v", err)
 	}
 
-	// Another project cannot reuse the name to get at the logins.
-	thief := newProject(t, "project-a", "")
-	thief.dataDir = t.TempDir()
-	if _, err := thief.stdio(ctx); err == nil || !strings.Contains(err.Error(), "already used by") {
-		t.Fatalf("second project with the same name: %v", err)
+	// Projects with the same name share one browser and its logins.
+	sibling := newProject(t, "project-a", "")
+	instS := sibling.start(ctx)
+	if instS.Discovery.PID != instA.Discovery.PID {
+		t.Fatalf("same name, different instances: %+v, %+v", instS.Discovery, instA.Discovery)
 	}
+	sibling.open(ctx, instS, site.URL).waitEval(`document.cookie`, "login=a")
 
 	// Logins survive a restart. Cookies reach the disk when the browser closes.
 	a.stop()
-	pageA = a.open(ctx, a.start(ctx), site.URL)
+	pageA = sibling.open(ctx, sibling.start(ctx), site.URL)
 	pageA.waitEval(`document.cookie + "|" + localStorage.login`, "login=a|a")
 }
