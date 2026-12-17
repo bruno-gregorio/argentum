@@ -560,7 +560,7 @@ func (s *Server) registerSessionAndTabTools() {
 }
 
 func (s *Server) registerNavigationAndInspectionTools() {
-	s.addTool("navigate", "Open a URL in a tab, and wait until the document is parsed. Returns auth_required if the site asks for an HTTP login. If the current page asks to confirm leaving, returns at once with that dialog in pending_events, and the navigation goes on once you accept it.", map[string]any{
+	s.addTool("navigate", "Open a URL in a tab, and wait until the document is parsed. Returns the page's HTTP status, or auth_required if the site asks for an HTTP login. If the current page asks to confirm leaving, returns at once with that dialog in pending_events, and the navigation goes on once you accept it.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "url": map[string]any{"type": "string"}, "wait_until": map[string]any{"type": "string"}},
 		"required":   []string{"url"},
@@ -571,6 +571,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		}
 		u := argStr(args, "url")
 		var auth *events.Event
+		status := 0
 		err = s.sessions.WithTabLock(tab.ID, ms.AgentID, ms.IsAdmin, func(t *session.Tab) error {
 			if s.browser == nil {
 				return nil
@@ -608,6 +609,9 @@ func (s *Server) registerNavigationAndInspectionTools() {
 					case <-time.After(40 * time.Millisecond):
 					}
 				}
+				if r, err := s.evalIsolated(ctx, t, `(performance.getEntriesByType("navigation")[0] || {}).responseStatus || 0`); err == nil {
+					_ = json.Unmarshal(r, &status)
+				}
 			}
 			return nil
 		})
@@ -621,7 +625,11 @@ func (s *Server) registerNavigationAndInspectionTools() {
 				"hint": "Call auth_respond; the page then reloads.",
 			}), nil
 		}
-		return jsonResult(map[string]any{"tab_id": tab.ID, "url": u}), nil
+		out := map[string]any{"tab_id": tab.ID, "url": u}
+		if status > 0 {
+			out["status"] = status
+		}
+		return jsonResult(out), nil
 	})
 
 	s.addTool("go_back", "Navigate backward in tab history.", map[string]any{
