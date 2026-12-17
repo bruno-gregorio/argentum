@@ -32,7 +32,6 @@ type Config struct {
 	Screen      *Screen  `json:"screen"`
 	Window      *Window  `json:"window"`
 	Proxy       string   `json:"proxy"`
-	StartURLs   []string `json:"startUrls"`
 	Spoof       *Spoof   `json:"spoof"`
 	MCP         MCP      `json:"mcp"`
 	Flags       []string `json:"flags"`
@@ -98,6 +97,9 @@ func Parse(path string) (*Config, error) {
 	}
 	c := &Config{Path: path}
 	if err := strictDecode(data, c); err != nil {
+		if strings.Contains(err.Error(), `unknown field "startUrls"`) {
+			err = errors.New("startUrls no longer exists, because every agent opens its own tabs; remove it")
+		}
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if err := c.resolve(); err != nil {
@@ -153,11 +155,6 @@ func (c *Config) resolve() error {
 	}
 	if w := c.Window; w != nil && (w.Width <= 0 || w.Height <= 0) {
 		return errors.New("window needs a positive width and height")
-	}
-	for _, u := range c.StartURLs {
-		if u == "" || strings.HasPrefix(u, "-") {
-			return fmt.Errorf("startUrls: %q is not a URL", u)
-		}
 	}
 	for _, f := range c.Flags {
 		name, _, _ := strings.Cut(strings.TrimLeft(f, "-"), "=")
@@ -306,13 +303,13 @@ func (c *Config) Args() []string {
 }
 
 // SettingsID identifies the settings a running browser was started with. Two files with the same
-// settings have the same ID. The name, description, and start pages do not count.
+// settings have the same ID. The name and description do not count.
 func (c *Config) SettingsID() (string, error) {
 	s := struct {
 		Config
 		LoadExtensions []string `json:"loadExtensions,omitempty"` // What Extensions comes down to.
 	}{*c, c.LoadExtensions}
-	s.Name, s.Description, s.StartURLs, s.Extensions = "", "", nil, nil
+	s.Name, s.Description, s.Extensions = "", "", nil
 	data, err := json.Marshal(s)
 	if err != nil {
 		return "", err
