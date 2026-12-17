@@ -137,7 +137,14 @@ func (s *Server) tabViewport(ctx context.Context, tab *session.Tab) (float64, fl
 		rt.mu.Unlock()
 		return w, h
 	}
+	lastW, lastH := rt.vpW, rt.vpH
 	rt.mu.Unlock()
+	if s.dialogOpen(tab.ID) { // The page cannot answer, so use the last size it gave.
+		if lastW > 0 && lastH > 0 {
+			return lastW, lastH
+		}
+		return 1280, 720
+	}
 
 	raw, err := s.evalIsolated(ctx, tab, `JSON.stringify({w: window.innerWidth, h: window.innerHeight})`)
 	if err != nil {
@@ -536,7 +543,7 @@ func (s *Server) registerSessionAndTabTools() {
 }
 
 func (s *Server) registerNavigationAndInspectionTools() {
-	s.addTool("navigate", "Open a URL in a tab, and wait until the document is parsed. Returns auth_required if the site asks for an HTTP login.", map[string]any{
+	s.addTool("navigate", "Open a URL in a tab, and wait until the document is parsed. Returns auth_required if the site asks for an HTTP login. If the current page asks to confirm leaving, returns at once with that dialog in pending_events, and the navigation goes on once you accept it.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "url": map[string]any{"type": "string"}, "wait_until": map[string]any{"type": "string"}},
 		"required":   []string{"url"},

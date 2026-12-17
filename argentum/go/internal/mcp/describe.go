@@ -11,7 +11,7 @@ Basic loop:
 
 Typing: click the field, then send one key_press step per character with input_sequence. key accepts any single character or a name such as Enter.
 
-Events: when a result ends with "pending_events", the page is waiting for you. Answer dialogs with dialog_handle, file pickers with file_chooser_respond, permissions with permission_respond, and logins with auth_respond. An open dialog blocks its page.
+Events: when a result ends with "pending_events", the page is waiting for you. Answer dialogs with dialog_handle, file pickers with file_chooser_respond, permissions with permission_respond, and logins with auth_respond. An open dialog blocks its page: tools that need the page fail until you answer it.
 
 Agents: every agent and subagent opens its own tabs with tab_create and passes their tab_id in each call. Your agent ID decides which tabs, downloads, and logins you have. Clients that send no ID are all the agent "default" and share them. With an ID of its own, an agent cannot use other agents' tabs. The first agent uses the browser's main profile, which keeps its logins; others get a temporary one without extensions, unless the server runs with --mcp-isolated, where all do.
 

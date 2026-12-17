@@ -1044,7 +1044,7 @@ func (s *Server) handleRequest(ctx context.Context, ms *mcpSession, req RPCReque
 		if !ok {
 			return RPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32601, Message: fmt.Sprintf("unknown tool %q", p.Name)}}
 		}
-		res, err := te.Handler(ctx, ms, p.Arguments)
+		res, err := s.callTool(ctx, ms, p.Name, te, p.Arguments)
 		if err != nil {
 			return RPCResponse{
 				JSONRPC: "2.0",
