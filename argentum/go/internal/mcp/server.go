@@ -251,7 +251,7 @@ func (s *Server) Handler() http.Handler {
 		})
 	})
 	s.media.RegisterRoutes(mux)
-	return mux
+	return rejectOtherWebsites(mux)
 }
 
 func (s *Server) runtimeFor(tabID string) *tabRuntimeState {
