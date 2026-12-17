@@ -932,7 +932,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		return jsonResult(map[string]any{"value": decoded}), nil
 	})
 
-	s.addTool("screenshot", "Capture the visible part of a tab, the full page, an element, or an area. scale_x and scale_y in the result convert viewport coordinates to image pixels.", map[string]any{
+	s.addTool("screenshot", "Capture the visible part of a tab, the full page, an element, or an area. A point x,y of the viewport is at ((x - origin.x) * scale_x, (y - origin.y) * scale_y) in the image.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id":             map[string]any{"type": "string"},
@@ -1000,6 +1000,9 @@ func (s *Server) registerNavigationAndInspectionTools() {
 			}
 		}
 
+		// The captured area in viewport coordinates, to map them onto the image.
+		areaX, areaY, areaW, areaH := 0.0, 0.0, vpW, vpH
+
 		if !usedControlBridge && s.browser != nil {
 			cdpParams := map[string]any{
 				"format":           format,
@@ -1008,25 +1011,44 @@ func (s *Server) registerNavigationAndInspectionTools() {
 			if format == "jpeg" || format == "webp" {
 				cdpParams["quality"] = quality
 			}
-			if fullPage {
-				cdpParams["captureBeyondViewport"] = true
+			// layout returns the page's size and how far it is scrolled.
+			layout := func() (w, h, scrollX, scrollY float64, err error) {
+				var lm struct {
+					Content struct {
+						Width  float64 `json:"width"`
+						Height float64 `json:"height"`
+					} `json:"cssContentSize"`
+					Viewport struct {
+						PageX float64 `json:"pageX"`
+						PageY float64 `json:"pageY"`
+					} `json:"cssLayoutViewport"`
+				}
+				err = s.sendFrame(ctx, tab.SessionID, "Page.getLayoutMetrics", nil, &lm)
+				return lm.Content.Width, lm.Content.Height, lm.Viewport.PageX, lm.Viewport.PageY, err
 			}
-			if elRef != "" || sel != "" {
+			var clip map[string]any // nil captures the viewport.
+			clipScale := 1.0
+			switch {
+			case fullPage:
+				cdpParams["captureBeyondViewport"] = true
+				if w, h, sx, sy, err := layout(); err == nil && w > 0 && h > 0 {
+					areaX, areaY, areaW, areaH = -sx, -sy, w, h
+					clip = map[string]any{"x": 0, "y": 0, "width": w, "height": h}
+				}
+			case elRef != "" || sel != "":
 				box, _, err := s.resolveElementBox(ctx, tab, elRef, sel)
 				if err != nil {
 					return ToolCallResult{}, err
 				}
-				cdpParams["clip"] = map[string]any{
-					"x": box.X, "y": box.Y, "width": max(1.0, box.Width), "height": max(1.0, box.Height), "scale": 1,
-				}
-			} else if hasClipMap {
+				areaX, areaY, areaW, areaH = box.X, box.Y, max(1.0, box.Width), max(1.0, box.Height)
+				clip = map[string]any{"x": areaX, "y": areaY, "width": areaW, "height": areaH}
+			case hasClipMap:
 				cx, _ := argFloat(clipMap, "x")
 				cy, _ := argFloat(clipMap, "y")
 				cw, _ := argFloat(clipMap, "width")
 				ch, _ := argFloat(clipMap, "height")
-				scale, okS := argFloat(clipMap, "scale")
-				if !okS || scale <= 0 {
-					scale = 1
+				if scale, ok := argFloat(clipMap, "scale"); ok && scale > 0 {
+					clipScale = scale
 				}
 				unit := argStr(clipMap, "coord_unit")
 				if strings.EqualFold(unit, "percent") || unit == "%" || strings.EqualFold(unit, "pct") {
@@ -1035,22 +1057,53 @@ func (s *Server) registerNavigationAndInspectionTools() {
 					cw = (cw / 100.0) * vpW
 					ch = (ch / 100.0) * vpH
 				}
-				cdpParams["clip"] = map[string]any{"x": cx, "y": cy, "width": cw, "height": ch, "scale": scale}
+				areaX, areaY, areaW, areaH = cx, cy, cw, ch
+				clip = map[string]any{"x": cx, "y": cy, "width": cw, "height": ch}
 			}
 
-			raw, err := s.browser.Send(ctx, tab.SessionID, "Page.captureScreenshot", cdpParams)
-			if err != nil {
-				return ToolCallResult{}, fmt.Errorf("Page.captureScreenshot: %w", err)
+			capture := func(scale float64) error {
+				if clip != nil {
+					clip["scale"] = clipScale * scale
+					cdpParams["clip"] = clip
+				}
+				raw, err := s.browser.Send(ctx, tab.SessionID, "Page.captureScreenshot", cdpParams)
+				if err != nil {
+					return fmt.Errorf("Page.captureScreenshot: %w", err)
+				}
+				var res struct {
+					Data string `json:"data"`
+				}
+				if err := json.Unmarshal(raw, &res); err != nil || res.Data == "" {
+					return errors.New("empty screenshot data")
+				}
+				imgBytes, err = base64.StdEncoding.DecodeString(res.Data)
+				return err
 			}
-			var res struct {
-				Data string `json:"data"`
-			}
-			if err := json.Unmarshal(raw, &res); err != nil || res.Data == "" {
-				return ToolCallResult{}, errors.New("empty screenshot data")
-			}
-			imgBytes, err = base64.StdEncoding.DecodeString(res.Data)
-			if err != nil {
+			if err := capture(1); err != nil {
 				return ToolCallResult{}, err
+			}
+			// Chromium scales while it captures, which works for every format. A pixel is kept in
+			// hand so that its rounding stays within the limits.
+			if w, h, err := media.ImageDimensions(imgBytes); err == nil && w > 0 && h > 0 {
+				fit := 1.0
+				if maxW > 0 && w > maxW {
+					fit = min(fit, float64(maxW-1)/float64(w))
+				}
+				if maxH > 0 && h > maxH {
+					fit = min(fit, float64(maxH-1)/float64(h))
+				}
+				if fit < 1 {
+					if clip == nil {
+						if _, _, sx, sy, err := layout(); err == nil {
+							clip = map[string]any{"x": sx, "y": sy, "width": vpW, "height": vpH}
+						}
+					}
+					if clip != nil {
+						if err := capture(fit); err != nil {
+							return ToolCallResult{}, err
+						}
+					}
+				}
 			}
 			imgBytes, outW, outH, _ = media.DownscaleImageIfNeeded(imgBytes, format, maxW, maxH, quality)
 		}
@@ -1061,8 +1114,9 @@ func (s *Server) registerNavigationAndInspectionTools() {
 			"bytes":             len(imgBytes),
 			"viewport":          map[string]any{"width": vpW, "height": vpH},
 			"output_resolution": map[string]any{"width": outW, "height": outH},
-			"scale_x":           float64(outW) / max(1.0, vpW),
-			"scale_y":           float64(outH) / max(1.0, vpH),
+			"origin":            map[string]any{"x": areaX, "y": areaY},
+			"scale_x":           float64(outW) / max(1.0, areaW),
+			"scale_y":           float64(outH) / max(1.0, areaH),
 		}
 
 		retMode := strings.ToLower(strings.TrimSpace(argStr(args, "return_mode")))
