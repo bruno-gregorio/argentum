@@ -2462,7 +2462,13 @@ func (s *Server) registerOptionalCapTools() {
 			return ToolCallResult{}, err
 		}
 		if s.browser != nil {
-			_, _ = s.browser.Send(ctx, "", "Storage.clearCookies", map[string]any{"browserContextId": tab.BrowserContextID})
+			params := map[string]any{}
+			if tab.BrowserContextID != "" { // Chromium rejects an empty ID for the main profile.
+				params["browserContextId"] = tab.BrowserContextID
+			}
+			if _, err := s.browser.Send(ctx, "", "Storage.clearCookies", params); err != nil {
+				return ToolCallResult{}, err
+			}
 		}
 		return jsonResult(map[string]any{"cleared": true}), nil
 	})
