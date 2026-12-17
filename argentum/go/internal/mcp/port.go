@@ -29,6 +29,7 @@ type DiscoveryInfo struct {
 	MCPURL        string    `json:"mcp_url"`
 	BaseURL       string    `json:"base_url"`
 	ControlSocket string    `json:"control_socket,omitempty"`
+	Headless      bool      `json:"headless"`
 	StartedAt     time.Time `json:"started_at"`
 }
 
