@@ -1,0 +1,30 @@
+--- a/chrome/browser/argentum/control_bridge.cc
++++ b/chrome/browser/argentum/control_bridge.cc
+@@ -1052,10 +1052,24 @@
+   if (method == "input.relativeMouseMove") {
+     const double dx = params.FindDouble("dx").value_or(0.0);
+     const double dy = params.FindDouble("dy").value_or(0.0);
+-    content::RenderFrameHost* rfh = wc->GetPrimaryMainFrame();
+-    content::RenderWidgetHost* rwh = rfh ? rfh->GetRenderWidgetHost() : nullptr;
++    // The page's own view counts as locked whichever frame holds the lock, so
++    // look at the iframes first.
++    content::RenderWidgetHost* main_rwh =
++        wc->GetPrimaryMainFrame()->GetRenderWidgetHost();
++    content::RenderWidgetHost* rwh = nullptr;
++    wc->GetPrimaryMainFrame()->ForEachRenderFrameHost(
++        [&](content::RenderFrameHost* frame) {
++          content::RenderWidgetHost* candidate = frame->GetRenderWidgetHost();
++          if (!rwh && candidate != main_rwh && candidate->GetView() &&
++              candidate->GetView()->IsPointerLocked()) {
++            rwh = candidate;
++          }
++        });
++    if (!rwh && main_rwh->GetView() && main_rwh->GetView()->IsPointerLocked()) {
++      rwh = main_rwh;
++    }
+     if (!rwh) {
+-      SendError(client_fd, id, -32000, "no RenderWidgetHost");
++      SendError(client_fd, id, -32000, "the page has not locked the pointer");
+       return;
+     }
+     blink::WebMouseEvent ev(blink::WebInputEvent::Type::kMouseMove,

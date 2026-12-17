@@ -14,6 +14,7 @@ Branching model, squashable feature branch registry, and procedures for syncing 
 2. **Build (`feat/build-environment`)**: All build setup and CI changes — standardized `uv` Python environment (`pyproject.toml`, `uv.lock`), Ubuntu 24.04 Podman container (`Containerfile`, `.containerignore`, `scripts/container.sh`), Linux Chromium build pipeline, additive Linux patches and GN flags (`scripts/build_linux.py`, `argentum/config/`, `argentum/patches/`), AppImage packaging (`scripts/package_appimage.py`), modernized GitHub Actions workflows and `CODEOWNERS` (`.github/`, removal of `shell.nix` and `.requirements.txt`).
 3. **Stealth (`feat/stealth`)**: C++ anti-detection patches (`argentum/patches/stealth/`), Go stealth launcher/GeoIP/profile module and TDD mock detection E2E suite (`argentum/go/`), and stealth documentation (`docs/argentum/stealth.md`).
 4. **Foreground Tabs (`feat/foreground-tabs`)**: C++ patches keeping all tabs visible, focused, unthrottled, undiscarded, and preventing OS window focus stealing (`argentum/patches/foreground-tabs/`), foreground-tab TDD mock page and E2E suite (`argentum/go/`), and documentation (`docs/argentum/foreground-tabs.md`).
+5. **Bundled MCP Server (`feat/mcp-server`)**: C++ `ControlBridge` (`ARGENTUM_CDP_PIPE=1`, `ARGENTUM_CONTROL_SOCKET`, Tab Groups, Pointer Lock, Viz WebM VP9/AV1, pre-mute `AudioLoopback`) under `argentum/patches/mcp/`, pure-Go MCP server/client, multi-agent isolation, game-grade input, and hermetic MCP E2E suites (`argentum/go/`), and documentation (`docs/argentum/mcp.md`).
 
 ## Rules
 

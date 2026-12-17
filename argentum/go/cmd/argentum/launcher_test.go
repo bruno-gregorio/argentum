@@ -150,6 +150,67 @@ func TestPrepareLaunchProfileAndGeoIP(t *testing.T) {
 	}
 }
 
+func TestParseFlagsMCP(t *testing.T) {
+	in := []string{
+		"--user-data-dir=/tmp/arg-prof",
+		"--mcp-port=10800",
+		"--mcp-max-ports", "5",
+		"--mcp-allow-upload-dir=/tmp/uploads",
+		"--mcp-download-dir=/tmp/downloads",
+		"--mcp-max-sessions=12",
+		"--mcp-max-tabs-per-agent=4",
+		"--mcp-max-total-tabs=20",
+		"--mcp-dom-on-disk",
+		"--headless=new",
+	}
+	opts, chromeArgs, err := ParseFlags(in)
+	if err != nil {
+		t.Fatalf("ParseFlags: %v", err)
+	}
+	wantChrome := []string{"--user-data-dir=/tmp/arg-prof", "--headless=new"}
+	if !reflect.DeepEqual(chromeArgs, wantChrome) {
+		t.Fatalf("chromeArgs = %v, want %v", chromeArgs, wantChrome)
+	}
+	if opts.MCPPort != 10800 || opts.MCPMaxPorts != 5 || !opts.HasMCPPort {
+		t.Fatalf("unexpected MCP port opts: %+v", opts)
+	}
+	if opts.UserDataDir != "/tmp/arg-prof" {
+		t.Fatalf("unexpected MCP opts: %+v", opts)
+	}
+	if opts.MCPDownloadDir != "/tmp/downloads" || opts.MCPMaxSessions != 12 || opts.MCPMaxTabsAgent != 4 || opts.MCPMaxTotalTabs != 20 || !opts.MCPDOMOnDisk {
+		t.Fatalf("unexpected MCP quota/dir opts: %+v", opts)
+	}
+
+	// Default port=10787 and maxPorts=9 when omitted.
+	defOpts, _, err := ParseFlags([]string{"--headless=new"})
+	if err != nil {
+		t.Fatalf("ParseFlags defaults: %v", err)
+	}
+	if defOpts.MCPPort != 10787 || defOpts.MCPMaxPorts != 9 || defOpts.DisableMCP || defOpts.NewInstance {
+		t.Fatalf("unexpected MCP defaults: %+v", defOpts)
+	}
+
+	newInstOpts, newInstChrome, err := ParseFlags([]string{"--new-instance", "--headless=new"})
+	if err != nil {
+		t.Fatalf("ParseFlags --new-instance: %v", err)
+	}
+	if !newInstOpts.NewInstance || !reflect.DeepEqual(newInstChrome, []string{"--headless=new"}) {
+		t.Fatalf("unexpected --new-instance parse: opts=%+v chrome=%v", newInstOpts, newInstChrome)
+	}
+
+	stripped := StripStdioProxyFlags([]string{
+		"--mcp-stdio",
+		"--mcp-agent-id=a1",
+		"--mcp-session-key", "s1",
+		"--mcp-port=10811",
+		"--headless=new",
+	})
+	wantStripped := []string{"--mcp-port=10811", "--headless=new"}
+	if !reflect.DeepEqual(stripped, wantStripped) {
+		t.Fatalf("StripStdioProxyFlags = %v, want %v", stripped, wantStripped)
+	}
+}
+
 func buildSingleEntryMMDB(t *testing.T, ipStr, country, tz string, lat, lon float64) []byte {
 	t.Helper()
 	ip4 := net.ParseIP(ipStr).To4()
@@ -228,4 +289,3 @@ func buildSingleEntryMMDB(t *testing.T, ipStr, country, tz string, lat, lon floa
 	writeMetaUint(6)
 	return out.Bytes()
 }
-

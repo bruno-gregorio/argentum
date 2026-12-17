@@ -15,7 +15,7 @@ import (
 	"github.com/bruno-gregorio/argentum/argentum/go/internal/profile"
 )
 
-// LauncherOptions holds parsed --argentum-* flags stripped before exec-ing Chrome.
+// LauncherOptions holds parsed --argentum-* and --mcp-* flags stripped before exec-ing Chrome.
 type LauncherOptions struct {
 	EnableProfile bool
 	HasOS         bool
@@ -28,6 +28,23 @@ type LauncherOptions struct {
 	Proxy         string
 	PrintConfig   bool
 	ChromeBin     string
+	UserDataDir   string
+
+	DisableMCP        bool
+	MCPPort           int
+	HasMCPPort        bool
+	MCPMaxPorts       int
+	MCPAllowUploadDir []string
+	MCPDownloadDir    string
+	MCPMaxSessions    int
+	MCPMaxTabsAgent   int
+	MCPMaxTotalTabs   int
+	MCPStdio          bool
+	MCPIsolated       bool
+	MCPDOMOnDisk      bool
+	NewInstance       bool
+	MCPAgentID        string
+	MCPSessionKey     string
 }
 
 // LaunchSpec is the resolved command, argv, env, and optional config output.
@@ -37,11 +54,15 @@ type LaunchSpec struct {
 	Env         []string
 	PrintConfig bool
 	ConfigJSON  string
+	Options     LauncherOptions
 }
 
 // ParseFlags separates Argentum launcher flags from passthrough Chrome arguments.
 func ParseFlags(args []string) (LauncherOptions, []string, error) {
-	var opts LauncherOptions
+	opts := LauncherOptions{
+		MCPPort:     10787,
+		MCPMaxPorts: 9,
+	}
 	chromeArgs := make([]string, 0, len(args))
 
 	readValue := func(i int, prefix string) (string, int, error) {
@@ -114,15 +135,135 @@ func ParseFlags(args []string) (LauncherOptions, []string, error) {
 			}
 			i = nextI
 			opts.ChromeBin = val
+		case arg == "--disable-mcp":
+			opts.DisableMCP = true
+		case arg == "--mcp-stdio":
+			opts.MCPStdio = true
+		case arg == "--mcp-isolated":
+			opts.MCPIsolated = true
+		case arg == "--mcp-dom-on-disk":
+			opts.MCPDOMOnDisk = true
+		case arg == "--new-instance":
+			opts.NewInstance = true
+		case arg == "--mcp-port" || strings.HasPrefix(arg, "--mcp-port="):
+			val, nextI, err := readValue(i, "--mcp-port")
+			if err != nil {
+				return opts, nil, err
+			}
+			i = nextI
+			p, err := strconv.Atoi(strings.TrimSpace(val))
+			if err != nil || p < 0 || p > 65535 {
+				return opts, nil, fmt.Errorf("invalid --mcp-port %q", val)
+			}
+			opts.MCPPort = p
+			opts.HasMCPPort = true
+		case arg == "--mcp-max-ports" || strings.HasPrefix(arg, "--mcp-max-ports="):
+			val, nextI, err := readValue(i, "--mcp-max-ports")
+			if err != nil {
+				return opts, nil, err
+			}
+			i = nextI
+			n, err := strconv.Atoi(strings.TrimSpace(val))
+			if err != nil || n < 1 || n > 1000 {
+				return opts, nil, fmt.Errorf("invalid --mcp-max-ports %q", val)
+			}
+			opts.MCPMaxPorts = n
+		case arg == "--mcp-allow-upload-dir" || strings.HasPrefix(arg, "--mcp-allow-upload-dir="):
+			val, nextI, err := readValue(i, "--mcp-allow-upload-dir")
+			if err != nil {
+				return opts, nil, err
+			}
+			i = nextI
+			opts.MCPAllowUploadDir = append(opts.MCPAllowUploadDir, val)
+		case arg == "--mcp-download-dir" || strings.HasPrefix(arg, "--mcp-download-dir="):
+			val, nextI, err := readValue(i, "--mcp-download-dir")
+			if err != nil {
+				return opts, nil, err
+			}
+			i = nextI
+			opts.MCPDownloadDir = val
+		case arg == "--mcp-max-sessions" || strings.HasPrefix(arg, "--mcp-max-sessions="):
+			val, nextI, err := readValue(i, "--mcp-max-sessions")
+			if err != nil {
+				return opts, nil, err
+			}
+			i = nextI
+			n, err := strconv.Atoi(strings.TrimSpace(val))
+			if err != nil || n < 1 {
+				return opts, nil, fmt.Errorf("invalid --mcp-max-sessions %q", val)
+			}
+			opts.MCPMaxSessions = n
+		case arg == "--mcp-max-tabs-per-agent" || strings.HasPrefix(arg, "--mcp-max-tabs-per-agent="):
+			val, nextI, err := readValue(i, "--mcp-max-tabs-per-agent")
+			if err != nil {
+				return opts, nil, err
+			}
+			i = nextI
+			n, err := strconv.Atoi(strings.TrimSpace(val))
+			if err != nil || n < 1 {
+				return opts, nil, fmt.Errorf("invalid --mcp-max-tabs-per-agent %q", val)
+			}
+			opts.MCPMaxTabsAgent = n
+		case arg == "--mcp-max-total-tabs" || strings.HasPrefix(arg, "--mcp-max-total-tabs="):
+			val, nextI, err := readValue(i, "--mcp-max-total-tabs")
+			if err != nil {
+				return opts, nil, err
+			}
+			i = nextI
+			n, err := strconv.Atoi(strings.TrimSpace(val))
+			if err != nil || n < 1 {
+				return opts, nil, fmt.Errorf("invalid --mcp-max-total-tabs %q", val)
+			}
+			opts.MCPMaxTotalTabs = n
+		case arg == "--mcp-agent-id" || strings.HasPrefix(arg, "--mcp-agent-id="):
+			val, nextI, err := readValue(i, "--mcp-agent-id")
+			if err != nil {
+				return opts, nil, err
+			}
+			i = nextI
+			opts.MCPAgentID = val
+		case arg == "--mcp-session-key" || strings.HasPrefix(arg, "--mcp-session-key="):
+			val, nextI, err := readValue(i, "--mcp-session-key")
+			if err != nil {
+				return opts, nil, err
+			}
+			i = nextI
+			opts.MCPSessionKey = val
 		default:
 			if strings.HasPrefix(arg, "--proxy-server=") && opts.Proxy == "" {
 				opts.Proxy = strings.TrimPrefix(arg, "--proxy-server=")
+			}
+			if strings.HasPrefix(arg, "--user-data-dir=") {
+				opts.UserDataDir = strings.TrimPrefix(arg, "--user-data-dir=")
 			}
 			chromeArgs = append(chromeArgs, arg)
 		}
 	}
 
 	return opts, chromeArgs, nil
+}
+
+// StripStdioProxyFlags removes --mcp-stdio, --mcp-agent-id, and --mcp-session-key flags
+// so a --mcp-stdio launch can auto-start a background browser instance cleanly.
+func StripStdioProxyFlags(args []string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--mcp-stdio":
+			continue
+		case arg == "--mcp-agent-id" || arg == "--mcp-session-key":
+			if i+1 < len(args) {
+				i++
+			}
+			continue
+		case strings.HasPrefix(arg, "--mcp-agent-id=") || strings.HasPrefix(arg, "--mcp-session-key="):
+			continue
+		default:
+			out = append(out, arg)
+		}
+	}
+	return out
 }
 
 // PrepareLaunch resolves environment variables, optional profile generation/GeoIP, and exec target.
@@ -201,6 +342,7 @@ func PrepareLaunch(
 		Env:         outEnv,
 		PrintConfig: opts.PrintConfig,
 		ConfigJSON:  resolvedJSON,
+		Options:     opts,
 	}, nil
 }
 
@@ -280,4 +422,3 @@ func setEnv(env []string, key, val string) []string {
 	}
 	return append(env, prefix+val)
 }
-

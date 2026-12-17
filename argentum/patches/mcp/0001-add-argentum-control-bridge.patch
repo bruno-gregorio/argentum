@@ -1,0 +1,1361 @@
+--- a/chrome/browser/BUILD.gn	2026-12-13 19:26:14.340877544 -0300
++++ b/chrome/browser/BUILD.gn	2026-12-13 19:26:14.345116480 -0300
+@@ -1554,6 +1554,12 @@
+     ]
+ 
+     sources += [
++      "argentum/control_bridge.cc",
++      "argentum/control_bridge.h",
++      "argentum/control_bridge_extra_parts.cc",
++      "argentum/control_bridge_extra_parts.h",
++      "argentum/media_capture.cc",
++      "argentum/media_capture.h",
+       "chrome_process_singleton.cc",
+       "process_singleton_startup_lock.cc",
+       "repost_form_warning_controller.cc",
+@@ -1589,6 +1595,7 @@
+       "//chrome/browser/ui/apps",
+       "//chrome/browser/ui/apps:impl",
+       "//chrome/browser/ui/bookmarks:impl",
++      "//chrome/browser/ui/browser_window",
+       "//chrome/browser/ui/content_settings:impl",
+       "//chrome/browser/ui/lens",
+       "//chrome/browser/ui/read_anything",
+@@ -1636,7 +1643,12 @@
+       "//components/soda",
+       "//components/soda:constants",
+       "//components/soda:utils",
++      "//components/tab_groups",
++      "//components/viz/host",
+       "//components/webapps/isolated_web_apps",
++      "//media",
++      "//media/mojo/mojom",
++      "//ui/gfx/codec",
+     ]
+   }
+ 
+@@ -1733,8 +1745,9 @@
+     ]
+ 
+     libs = [
+       "secur32.lib",
++      "ws2_32.lib",
+ 
+       # Needed for _variant_t used in browser_dm_token_storage_win.cc
+       "comsuppw.lib",
+     ]
+--- a/content/browser/devtools/devtools_agent_host_impl.cc
++++ b/content/browser/devtools/devtools_agent_host_impl.cc
+@@ -8,6 +8,7 @@
+ #include <vector>
+ 
+ #include "base/command_line.h"
++#include "base/environment.h"
+ #include "base/functional/bind.h"
+ #include "base/memory/ref_counted_memory.h"
+ #include "base/no_destructor.h"
+@@ -224,7 +225,13 @@
+ #if BUILDFLAG(IS_WIN)
+   std::string io_pipes =
+       base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+           switches::kRemoteDebuggingIoPipes);
++  if (io_pipes.empty()) {
++    if (auto env_pipes =
++            base::Environment::Create()->GetVar("ARGENTUM_CDP_PIPE_HANDLES")) {
++      io_pipes = *env_pipes;
++    }
++  }
+   if (!io_pipes.empty() && !AdoptPipes(io_pipes, read_fd, write_fd)) {
+     std::move(on_disconnect).Run();
+     return;
+--- a/chrome/browser/chrome_browser_main.cc	2026-12-13 19:26:14.342357956 -0300
++++ b/chrome/browser/chrome_browser_main.cc	2026-12-13 19:26:14.347291626 -0300
+@@ -33,6 +33,7 @@
+ #include "chrome/browser/active_use_util.h"
+ #include "chrome/browser/after_startup_task_utils.h"
+ #include "chrome/browser/browser_features.h"
++#include "chrome/browser/argentum/control_bridge_extra_parts.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/browser_process_impl.h"
+ #include "chrome/browser/chrome_browser_main_extra_parts.h"
+@@ -883,6 +884,8 @@
+   main_parts->AddParts(
+       std::make_unique<ChromeBrowserMainExtraPartsSegmentationPlatform>());
+ 
++  main_parts->AddParts(std::make_unique<argentum::ControlBridgeExtraParts>());
++
+   return main_parts;
+ }
+ 
+--- /dev/null
++++ b/chrome/browser/argentum/control_bridge_extra_parts.h	2026-12-13 19:26:14.315240443 -0300
+@@ -0,0 +1,29 @@
++// Copyright 2026 The Argentum Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_ARGENTUM_CONTROL_BRIDGE_EXTRA_PARTS_H_
++#define CHROME_BROWSER_ARGENTUM_CONTROL_BRIDGE_EXTRA_PARTS_H_
++
++#include "chrome/browser/chrome_browser_main_extra_parts.h"
++
++namespace argentum {
++
++class ControlBridgeExtraParts : public ChromeBrowserMainExtraParts {
++ public:
++  ControlBridgeExtraParts() = default;
++  ControlBridgeExtraParts(const ControlBridgeExtraParts&) = delete;
++  ControlBridgeExtraParts& operator=(const ControlBridgeExtraParts&) = delete;
++  ~ControlBridgeExtraParts() override = default;
++
++  // ChromeBrowserMainExtraParts:
++  void PreMainMessageLoopRun() override;
++  void PostMainMessageLoopRun() override;
++
++ private:
++  bool cdp_pipe_started_ = false;
++};
++
++}  // namespace argentum
++
++#endif  // CHROME_BROWSER_ARGENTUM_CONTROL_BRIDGE_EXTRA_PARTS_H_
+--- /dev/null
++++ b/chrome/browser/argentum/control_bridge_extra_parts.cc	2026-12-13 19:26:14.316739386 -0300
+@@ -0,0 +1,53 @@
++// Copyright 2026 The Argentum Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/argentum/control_bridge_extra_parts.h"
++
++#include <memory>
++#include <optional>
++#include <string>
++
++#include "base/environment.h"
++#include "base/functional/callback_helpers.h"
++#include "build/build_config.h"
++#include "chrome/browser/argentum/control_bridge.h"
++#include "content/public/browser/devtools_agent_host.h"
++
++namespace argentum {
++
++void ControlBridgeExtraParts::PreMainMessageLoopRun() {
++  std::unique_ptr<base::Environment> env = base::Environment::Create();
++  bool start_pipe = false;
++  if (std::optional<std::string> cdp_pipe = env->GetVar("ARGENTUM_CDP_PIPE")) {
++    start_pipe = (*cdp_pipe == "1");
++  }
++#if BUILDFLAG(IS_WIN)
++  if (!start_pipe) {
++    if (std::optional<std::string> win_pipes =
++            env->GetVar("ARGENTUM_CDP_PIPE_HANDLES")) {
++      start_pipe = !win_pipes->empty();
++    }
++  }
++#endif
++  if (start_pipe) {
++    content::DevToolsAgentHost::StartRemoteDebuggingPipeHandler(
++        base::DoNothing());
++    cdp_pipe_started_ = true;
++  }
++  if (std::optional<std::string> sock = env->GetVar("ARGENTUM_CONTROL_SOCKET")) {
++    if (!sock->empty()) {
++      ControlBridge::GetInstance()->Start(*sock);
++    }
++  }
++}
++
++void ControlBridgeExtraParts::PostMainMessageLoopRun() {
++  ControlBridge::GetInstance()->Stop();
++  if (cdp_pipe_started_) {
++    content::DevToolsAgentHost::StopRemoteDebuggingPipeHandler();
++    cdp_pipe_started_ = false;
++  }
++}
++
++}  // namespace argentum
+--- /dev/null
++++ b/chrome/browser/argentum/control_bridge.h	2026-12-13 19:26:14.318495462 -0300
+@@ -0,0 +1,108 @@
++// Copyright 2026 The Argentum Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_ARGENTUM_CONTROL_BRIDGE_H_
++#define CHROME_BROWSER_ARGENTUM_CONTROL_BRIDGE_H_
++
++#include <atomic>
++#include <cstdint>
++#include <map>
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "base/memory/raw_ptr.h"
++#include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
++#include "base/threading/simple_thread.h"
++#include "base/values.h"
++#include "build/build_config.h"
++
++namespace content {
++class WebContents;
++}
++
++namespace argentum {
++
++#if BUILDFLAG(IS_WIN)
++using SocketHandle = uintptr_t;
++inline constexpr SocketHandle kInvalidSocket = ~uintptr_t{0};
++#else
++using SocketHandle = int;
++inline constexpr SocketHandle kInvalidSocket = -1;
++#endif
++
++class VizVideoSession;
++class TabAudioSession;
++
++// Process-wide hub bridging Go MCP sidecar JSON-RPC commands over a Unix
++// domain socket (`ARGENTUM_CONTROL_SOCKET`) onto Chromium's UI thread and
++// streaming scoped WebContents / Viz / AudioLoopback events back to Go.
++class ControlBridge : public base::DelegateSimpleThread::Delegate {
++ public:
++  static ControlBridge* GetInstance();
++
++  ControlBridge(const ControlBridge&) = delete;
++  ControlBridge& operator=(const ControlBridge&) = delete;
++
++  void Start(const std::string& socket_path);
++  void Stop();
++
++  void EmitEvent(const std::string& method, base::DictValue params);
++
++  void NotifyWebContentsAudioChanged(content::WebContents* wc);
++  void NotifyWebContentsDestroyed(const std::string& target_id);
++
++ private:
++  friend class base::NoDestructor<ControlBridge>;
++  class ObservedTab;
++
++  ControlBridge();
++  ~ControlBridge() override;
++
++  // base::DelegateSimpleThread::Delegate:
++  void Run() override;
++
++  void HandleIncomingLine(SocketHandle client_fd, const std::string& line);
++  void DispatchOnUIThread(SocketHandle client_fd,
++                          int64_t id,
++                          const std::string& method,
++                          base::DictValue params);
++
++  void SendReply(SocketHandle client_fd, int64_t id, base::Value result);
++  void SendError(SocketHandle client_fd,
++                 int64_t id,
++                 int code,
++                 const std::string& message);
++  void WriteLineToClient(SocketHandle client_fd, const std::string& line);
++
++  void EnsureObserved(content::WebContents* wc, const std::string& target_id);
++  content::WebContents* FindWebContentsByTargetId(const std::string& target_id);
++
++  // Thread-safe socket state.
++  std::string socket_path_;
++  SocketHandle listen_fd_ = kInvalidSocket;
++#if BUILDFLAG(IS_WIN)
++  bool wsa_initialized_ = false;
++#else
++  int wake_pipe_[2] = {-1, -1};
++#endif
++  std::atomic<bool> running_{false};
++  std::unique_ptr<base::DelegateSimpleThread> io_thread_;
++
++  base::Lock clients_mu_;
++  std::vector<SocketHandle> client_fds_;
++
++  // UI-thread-only state.
++  std::map<std::string, std::unique_ptr<VizVideoSession>> video_sessions_;
++  std::map<std::string, std::unique_ptr<TabAudioSession>> audio_sessions_;
++  std::map<std::string, std::string> video_stream_targets_;
++  std::map<std::string, std::string> audio_stream_targets_;
++  std::map<content::WebContents*, std::unique_ptr<ObservedTab>> observed_tabs_;
++};
++
++}  // namespace argentum
++
++#endif  // CHROME_BROWSER_ARGENTUM_CONTROL_BRIDGE_H_
++
+--- /dev/null
++++ b/chrome/browser/argentum/control_bridge.cc	2026-12-13 19:26:14.319991860 -0300
+@@ -0,0 +1,1070 @@
++// Copyright 2026 The Argentum Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/argentum/control_bridge.h"
++
++#if BUILDFLAG(IS_WIN)
++#include <winsock2.h>
++#include <afunix.h>
++#include <windows.h>
++#else
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++#endif
++
++#include <algorithm>
++#include <cmath>
++#include <cstring>
++#include <utility>
++
++#include "base/base64.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
++#include "base/json/json_reader.h"
++#include "base/json/json_writer.h"
++#include "base/logging.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/bind_post_task.h"
++#include "base/task/thread_pool.h"
++#include "base/time/time.h"
++#include "chrome/browser/argentum/media_capture.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "components/tab_groups/tab_group_color.h"
++#include "components/tab_groups/tab_group_id.h"
++#include "components/tab_groups/tab_group_visual_data.h"
++#include "components/viz/common/frame_sinks/copy_output_result.h"
++#include "content/public/browser/browser_task_traits.h"
++#include "content/public/browser/browser_thread.h"
++#include "content/public/browser/devtools_agent_host.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_widget_host.h"
++#include "content/public/browser/render_widget_host_view.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_observer.h"
++#include "content/public/common/isolated_world_ids.h"
++#include "mojo/public/cpp/bindings/callback_helpers.h"
++#include "skia/ext/image_operations.h"
++#include "third_party/blink/public/common/input/web_mouse_event.h"
++#include "ui/gfx/codec/jpeg_codec.h"
++#include "ui/gfx/codec/png_codec.h"
++#include "ui/gfx/codec/webp_codec.h"
++
++namespace argentum {
++
++namespace {
++
++tab_groups::TabGroupColorId ParseGroupColor(const std::string& name) {
++  if (name == "blue") return tab_groups::TabGroupColorId::kBlue;
++  if (name == "red") return tab_groups::TabGroupColorId::kRed;
++  if (name == "yellow") return tab_groups::TabGroupColorId::kYellow;
++  if (name == "green") return tab_groups::TabGroupColorId::kGreen;
++  if (name == "pink") return tab_groups::TabGroupColorId::kPink;
++  if (name == "purple") return tab_groups::TabGroupColorId::kPurple;
++  if (name == "cyan") return tab_groups::TabGroupColorId::kCyan;
++  if (name == "orange") return tab_groups::TabGroupColorId::kOrange;
++  return tab_groups::TabGroupColorId::kGrey;
++}
++
++void CloseSocketHandle(SocketHandle fd) {
++  if (fd == kInvalidSocket) {
++    return;
++  }
++#if BUILDFLAG(IS_WIN)
++  closesocket(static_cast<SOCKET>(fd));
++#else
++  close(fd);
++#endif
++}
++
++#if BUILDFLAG(IS_WIN)
++bool SetNonBlocking(SOCKET s) {
++  u_long mode = 1;
++  return ioctlsocket(s, FIONBIO, &mode) == 0;
++}
++
++bool WriteAll(SocketHandle fd, const char* data, size_t len) {
++  SOCKET sock = static_cast<SOCKET>(fd);
++  size_t off = 0;
++  int eagain_retries = 0;
++  while (off < len) {
++    int chunk = static_cast<int>(std::min<size_t>(len - off, 64 * 1024));
++    int n = send(sock, data + off, chunk, 0);
++    if (n == SOCKET_ERROR) {
++      int err = WSAGetLastError();
++      if (err == WSAEINTR) {
++        continue;
++      }
++      if (err == WSAEWOULDBLOCK && eagain_retries < 20) {
++        ++eagain_retries;
++        WSAPOLLFD pfd{sock, POLLWRNORM, 0};
++        WSAPoll(&pfd, 1, 50);
++        continue;
++      }
++      return false;
++    }
++    eagain_retries = 0;
++    off += static_cast<size_t>(n);
++  }
++  return true;
++}
++#else
++bool SetNonBlockingAndCloexec(int fd) {
++  int fl = fcntl(fd, F_GETFL, 0);
++  if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) {
++    return false;
++  }
++  int fd_flags = fcntl(fd, F_GETFD, 0);
++  if (fd_flags < 0 || fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC) < 0) {
++    return false;
++  }
++  return true;
++}
++
++bool WriteAll(SocketHandle fd, const char* data, size_t len) {
++  size_t off = 0;
++  int eagain_retries = 0;
++  while (off < len) {
++#if BUILDFLAG(IS_APPLE)
++    constexpr int kSendFlags = 0;
++#else
++    constexpr int kSendFlags = MSG_NOSIGNAL;
++#endif
++    ssize_t n = send(fd, data + off, len - off, kSendFlags);
++    if (n < 0) {
++      if (errno == EINTR) {
++        continue;
++      }
++      if ((errno == EAGAIN || errno == EWOULDBLOCK) && eagain_retries < 20) {
++        ++eagain_retries;
++        pollfd pfd{fd, POLLOUT, 0};
++        poll(&pfd, 1, 50);
++        continue;
++      }
++      return false;
++    }
++    eagain_retries = 0;
++    off += static_cast<size_t>(n);
++  }
++  return true;
++}
++#endif
++
++}  // namespace
++
++class ControlBridge::ObservedTab : public content::WebContentsObserver {
++ public:
++  ObservedTab(ControlBridge* bridge,
++              content::WebContents* wc,
++              std::string target_id)
++      : content::WebContentsObserver(wc),
++        bridge_(bridge),
++        target_id_(std::move(target_id)) {}
++  ~ObservedTab() override = default;
++
++  const std::string& target_id() const { return target_id_; }
++
++  void OnAudioStateChanged(bool audible) override {
++    bridge_->NotifyWebContentsAudioChanged(web_contents());
++  }
++
++  void DidUpdateAudioMutingState(bool muted) override {
++    bridge_->NotifyWebContentsAudioChanged(web_contents());
++  }
++
++  void WebContentsDestroyed() override {
++    std::string tid = target_id_;
++    bridge_->NotifyWebContentsDestroyed(tid);
++  }
++
++ private:
++  raw_ptr<ControlBridge> bridge_;
++  std::string target_id_;
++};
++
++// static
++ControlBridge* ControlBridge::GetInstance() {
++  static base::NoDestructor<ControlBridge> instance;
++  return instance.get();
++}
++
++ControlBridge::ControlBridge() = default;
++ControlBridge::~ControlBridge() = default;
++
++void ControlBridge::Start(const std::string& socket_path) {
++  if (running_.load() || socket_path.empty()) {
++    return;
++  }
++  socket_path_ = socket_path;
++#if BUILDFLAG(IS_WIN)
++  WSADATA wsa_data{};
++  if (WSAStartup(MAKEWORD(2, 2), &wsa_data) != 0) {
++    LOG(ERROR) << "Argentum ControlBridge: WSAStartup failed";
++    return;
++  }
++  wsa_initialized_ = true;
++  DeleteFileW(base::UTF8ToWide(socket_path_).c_str());
++
++  SOCKET sock = socket(AF_UNIX, SOCK_STREAM, 0);
++  if (sock == INVALID_SOCKET) {
++    LOG(ERROR) << "Argentum ControlBridge: socket() failed: "
++               << WSAGetLastError();
++    WSACleanup();
++    wsa_initialized_ = false;
++    return;
++  }
++  SetNonBlocking(sock);
++
++  SOCKADDR_UN addr{};
++  addr.sun_family = AF_UNIX;
++  if (socket_path_.size() >= sizeof(addr.sun_path)) {
++    LOG(ERROR) << "Argentum ControlBridge: socket path too long: "
++               << socket_path_;
++    closesocket(sock);
++    WSACleanup();
++    wsa_initialized_ = false;
++    return;
++  }
++  std::memcpy(addr.sun_path, socket_path_.c_str(), socket_path_.size());
++
++  if (bind(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) ==
++          SOCKET_ERROR ||
++      listen(sock, 16) == SOCKET_ERROR) {
++    LOG(ERROR) << "Argentum ControlBridge: bind/listen failed: "
++               << WSAGetLastError();
++    closesocket(sock);
++    WSACleanup();
++    wsa_initialized_ = false;
++    return;
++  }
++  listen_fd_ = static_cast<SocketHandle>(sock);
++#else
++  unlink(socket_path_.c_str());
++
++  listen_fd_ = socket(AF_UNIX, SOCK_STREAM, 0);
++  if (listen_fd_ < 0) {
++    LOG(ERROR) << "Argentum ControlBridge: socket() failed: " << errno;
++    return;
++  }
++  if (!SetNonBlockingAndCloexec(listen_fd_)) {
++    LOG(ERROR) << "Argentum ControlBridge: fcntl() failed: " << errno;
++    close(listen_fd_);
++    listen_fd_ = kInvalidSocket;
++    return;
++  }
++
++  sockaddr_un addr{};
++  addr.sun_family = AF_UNIX;
++  if (socket_path_.size() >= sizeof(addr.sun_path)) {
++    LOG(ERROR) << "Argentum ControlBridge: socket path too long: "
++               << socket_path_;
++    close(listen_fd_);
++    listen_fd_ = kInvalidSocket;
++    return;
++  }
++  std::memcpy(addr.sun_path, socket_path_.c_str(), socket_path_.size());
++
++  if (bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0 ||
++      listen(listen_fd_, 16) < 0) {
++    LOG(ERROR) << "Argentum ControlBridge: bind/listen failed: " << errno;
++    close(listen_fd_);
++    listen_fd_ = kInvalidSocket;
++    return;
++  }
++
++  if (pipe(wake_pipe_) < 0 || !SetNonBlockingAndCloexec(wake_pipe_[0]) ||
++      !SetNonBlockingAndCloexec(wake_pipe_[1])) {
++    close(listen_fd_);
++    listen_fd_ = kInvalidSocket;
++    if (wake_pipe_[0] >= 0) {
++      close(wake_pipe_[0]);
++      wake_pipe_[0] = -1;
++    }
++    if (wake_pipe_[1] >= 0) {
++      close(wake_pipe_[1]);
++      wake_pipe_[1] = -1;
++    }
++    return;
++  }
++#endif
++
++  running_.store(true);
++  io_thread_ = std::make_unique<base::DelegateSimpleThread>(
++      this, "ArgentumControlBridgeIO");
++  io_thread_->Start();
++}
++
++void ControlBridge::Stop() {
++  if (!running_.exchange(false)) {
++    return;
++  }
++#if !BUILDFLAG(IS_WIN)
++  if (wake_pipe_[1] >= 0) {
++    const char b = 1;
++    (void)write(wake_pipe_[1], &b, 1);
++  }
++#endif
++  if (io_thread_) {
++    io_thread_->Join();
++    io_thread_.reset();
++  }
++
++  for (auto& [id, vs] : video_sessions_) {
++    if (vs) {
++      vs->Stop();
++    }
++  }
++  video_sessions_.clear();
++  video_stream_targets_.clear();
++
++  for (auto& [id, as] : audio_sessions_) {
++    if (as) {
++      as->Stop();
++    }
++  }
++  audio_sessions_.clear();
++  audio_stream_targets_.clear();
++  observed_tabs_.clear();
++
++  {
++    base::AutoLock lock(clients_mu_);
++    for (SocketHandle fd : client_fds_) {
++      CloseSocketHandle(fd);
++    }
++    client_fds_.clear();
++  }
++  CloseSocketHandle(listen_fd_);
++  listen_fd_ = kInvalidSocket;
++#if BUILDFLAG(IS_WIN)
++  if (!socket_path_.empty()) {
++    DeleteFileW(base::UTF8ToWide(socket_path_).c_str());
++  }
++  if (wsa_initialized_) {
++    WSACleanup();
++    wsa_initialized_ = false;
++  }
++#else
++  if (wake_pipe_[0] >= 0) {
++    close(wake_pipe_[0]);
++    wake_pipe_[0] = -1;
++  }
++  if (wake_pipe_[1] >= 0) {
++    close(wake_pipe_[1]);
++    wake_pipe_[1] = -1;
++  }
++  if (!socket_path_.empty()) {
++    unlink(socket_path_.c_str());
++  }
++#endif
++}
++
++void ControlBridge::Run() {
++  std::map<SocketHandle, std::string> rx_buffers;
++
++  while (running_.load()) {
++#if BUILDFLAG(IS_WIN)
++    std::vector<WSAPOLLFD> pfds;
++    pfds.push_back({static_cast<SOCKET>(listen_fd_), POLLRDNORM, 0});
++
++    std::vector<SocketHandle> fds;
++    {
++      base::AutoLock lock(clients_mu_);
++      fds = client_fds_;
++    }
++    for (SocketHandle cfd : fds) {
++      pfds.push_back({static_cast<SOCKET>(cfd), POLLRDNORM, 0});
++    }
++
++    int rc = WSAPoll(pfds.data(), static_cast<ULONG>(pfds.size()), 50);
++    if (rc <= 0 || !running_.load()) {
++      continue;
++    }
++
++    if (pfds[0].revents & POLLRDNORM) {
++      while (true) {
++        SOCKET csock = accept(static_cast<SOCKET>(listen_fd_), nullptr, nullptr);
++        if (csock == INVALID_SOCKET) {
++          break;
++        }
++        SetNonBlocking(csock);
++        base::AutoLock lock(clients_mu_);
++        client_fds_.push_back(static_cast<SocketHandle>(csock));
++      }
++    }
++
++    for (size_t i = 1; i < pfds.size(); ++i) {
++      SocketHandle cfd = static_cast<SocketHandle>(pfds[i].fd);
++      if (!(pfds[i].revents & (POLLRDNORM | POLLHUP | POLLERR))) {
++        continue;
++      }
++      bool dead = false;
++      char buf[8192];
++      while (true) {
++        int n = recv(static_cast<SOCKET>(cfd), buf, sizeof(buf), 0);
++        if (n > 0) {
++          std::string& acc = rx_buffers[cfd];
++          acc.append(buf, static_cast<size_t>(n));
++          size_t pos = 0;
++          while ((pos = acc.find('\n')) != std::string::npos) {
++            std::string line = acc.substr(0, pos);
++            acc.erase(0, pos + 1);
++            if (!line.empty()) {
++              HandleIncomingLine(cfd, line);
++            }
++          }
++        } else if (n == 0) {
++          dead = true;
++          break;
++        } else {
++          int err = WSAGetLastError();
++          if (err == WSAEWOULDBLOCK) {
++            break;
++          }
++          if (err == WSAEINTR) {
++            continue;
++          }
++          dead = true;
++          break;
++        }
++      }
++      if (dead) {
++        rx_buffers.erase(cfd);
++        base::AutoLock lock(clients_mu_);
++        std::erase(client_fds_, cfd);
++        CloseSocketHandle(cfd);
++      }
++    }
++#else
++    std::vector<pollfd> pfds;
++    pfds.push_back({wake_pipe_[0], POLLIN, 0});
++    pfds.push_back({listen_fd_, POLLIN, 0});
++
++    std::vector<SocketHandle> fds;
++    {
++      base::AutoLock lock(clients_mu_);
++      fds = client_fds_;
++    }
++    for (SocketHandle cfd : fds) {
++      pfds.push_back({cfd, POLLIN, 0});
++    }
++
++    int rc = poll(pfds.data(), pfds.size(), 250);
++    if (rc <= 0) {
++      continue;
++    }
++
++    if (pfds[0].revents & POLLIN) {
++      char drain[64];
++      while (read(wake_pipe_[0], drain, sizeof(drain)) > 0) {
++      }
++      if (!running_.load()) {
++        break;
++      }
++    }
++
++    if (pfds[1].revents & POLLIN) {
++      while (true) {
++        int cfd = accept(listen_fd_, nullptr, nullptr);
++        if (cfd < 0) {
++          break;
++        }
++        if (!SetNonBlockingAndCloexec(cfd)) {
++          close(cfd);
++          continue;
++        }
++#if BUILDFLAG(IS_APPLE)
++        int one = 1;
++        setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
++#endif
++        base::AutoLock lock(clients_mu_);
++        client_fds_.push_back(cfd);
++      }
++    }
++
++    for (size_t i = 2; i < pfds.size(); ++i) {
++      SocketHandle cfd = pfds[i].fd;
++      if (!(pfds[i].revents & (POLLIN | POLLHUP | POLLERR))) {
++        continue;
++      }
++      bool dead = false;
++      char buf[8192];
++      while (true) {
++        ssize_t n = read(cfd, buf, sizeof(buf));
++        if (n > 0) {
++          std::string& acc = rx_buffers[cfd];
++          acc.append(buf, static_cast<size_t>(n));
++          size_t pos = 0;
++          while ((pos = acc.find('\n')) != std::string::npos) {
++            std::string line = acc.substr(0, pos);
++            acc.erase(0, pos + 1);
++            if (!line.empty()) {
++              HandleIncomingLine(cfd, line);
++            }
++          }
++        } else if (n == 0) {
++          dead = true;
++          break;
++        } else {
++          if (errno == EAGAIN || errno == EWOULDBLOCK) {
++            break;
++          }
++          if (errno == EINTR) {
++            continue;
++          }
++          dead = true;
++          break;
++        }
++      }
++      if (dead) {
++        rx_buffers.erase(cfd);
++        base::AutoLock lock(clients_mu_);
++        std::erase(client_fds_, cfd);
++        CloseSocketHandle(cfd);
++      }
++    }
++#endif
++  }
++}
++
++void ControlBridge::HandleIncomingLine(SocketHandle client_fd,
++                                       const std::string& line) {
++  std::optional<base::DictValue> parsed =
++      base::JSONReader::ReadDict(line, base::JSON_PARSE_RFC);
++  if (!parsed.has_value()) {
++    SendError(client_fd, 0, -32700, "invalid JSON");
++    return;
++  }
++  const int64_t id = parsed->FindInt("id").value_or(0);
++  const std::string* method = parsed->FindString("method");
++  if (!method || method->empty()) {
++    SendError(client_fd, id, -32600, "missing method");
++    return;
++  }
++  base::DictValue params;
++  if (const base::DictValue* p = parsed->FindDict("params")) {
++    params = p->Clone();
++  }
++
++  content::GetUIThreadTaskRunner({})->PostTask(
++      FROM_HERE,
++      base::BindOnce(&ControlBridge::DispatchOnUIThread, base::Unretained(this),
++                     client_fd, id, *method, std::move(params)));
++}
++
++void ControlBridge::DispatchOnUIThread(SocketHandle client_fd,
++                                       int64_t id,
++                                       const std::string& method,
++                                       base::DictValue params) {
++  if (method == "media.capturerStats") {
++    base::DictValue res;
++    res.Set("video_capturers", static_cast<int>(video_sessions_.size()));
++    res.Set("audio_capturers", static_cast<int>(audio_sessions_.size()));
++    SendReply(client_fd, id, base::Value(std::move(res)));
++    return;
++  }
++
++  if (method == "media.stopVideoCapture") {
++    const std::string* sid = params.FindString("streamId");
++    if (sid) {
++      if (auto it = video_sessions_.find(*sid); it != video_sessions_.end()) {
++        it->second->Stop();
++        video_sessions_.erase(it);
++      }
++      video_stream_targets_.erase(*sid);
++    }
++    base::DictValue res;
++    res.Set("stopped", true);
++    SendReply(client_fd, id, base::Value(std::move(res)));
++    return;
++  }
++
++  if (method == "media.stopAudioLoopback") {
++    const std::string* sid = params.FindString("streamId");
++    if (sid) {
++      if (auto it = audio_sessions_.find(*sid); it != audio_sessions_.end()) {
++        it->second->Stop();
++        audio_sessions_.erase(it);
++      }
++      audio_stream_targets_.erase(*sid);
++    }
++    base::DictValue res;
++    res.Set("stopped", true);
++    SendReply(client_fd, id, base::Value(std::move(res)));
++    return;
++  }
++
++  if (method == "media.configureVideoCapture") {
++    const std::string* sid = params.FindString("streamId");
++    if (!sid) {
++      SendError(client_fd, id, -32602, "missing streamId");
++      return;
++    }
++    auto it = video_sessions_.find(*sid);
++    if (it == video_sessions_.end()) {
++      SendError(client_fd, id, -32004, "video stream not found");
++      return;
++    }
++    it->second->Configure(params.FindInt("maxWidth").value_or(0),
++                          params.FindInt("maxHeight").value_or(0),
++                          params.FindInt("fps").value_or(0),
++                          params.FindInt("bitrateKbps").value_or(0));
++    base::DictValue res;
++    res.Set("configured", true);
++    SendReply(client_fd, id, base::Value(std::move(res)));
++    return;
++  }
++
++  if (method == "tab.syncGroup") {
++    const base::ListValue* target_ids = params.FindList("targetIds");
++    const std::string* title = params.FindString("title");
++    const std::string* color = params.FindString("color");
++    if (!target_ids || target_ids->empty()) {
++      SendReply(client_fd, id, base::Value(base::DictValue()));
++      return;
++    }
++
++    BrowserWindowInterface* target_browser = nullptr;
++    std::vector<int> indices;
++    std::optional<tab_groups::TabGroupId> existing_group;
++
++    for (const base::Value& v : *target_ids) {
++      const std::string* tid = v.GetIfString();
++      if (!tid) {
++        continue;
++      }
++      content::WebContents* wc = FindWebContentsByTargetId(*tid);
++      if (!wc) {
++        continue;
++      }
++      auto* bwi = GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(wc);
++      if (!bwi) {
++        continue;
++      }
++      if (!target_browser) {
++        target_browser = bwi;
++      }
++      if (bwi != target_browser) {
++        continue;
++      }
++      TabStripModel* tsm = bwi->GetTabStripModel();
++      if (!tsm) {
++        continue;
++      }
++      int idx = tsm->GetIndexOfWebContents(wc);
++      if (idx != TabStripModel::kNoTab) {
++        indices.push_back(idx);
++        if (!existing_group.has_value()) {
++          existing_group = tsm->GetTabGroupForTab(idx);
++        }
++      }
++    }
++
++    if (target_browser && !indices.empty()) {
++      std::sort(indices.begin(), indices.end());
++      indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
++      TabStripModel* tsm = target_browser->GetTabStripModel();
++      tab_groups::TabGroupId gid =
++          existing_group.has_value() ? *existing_group : tsm->AddToNewGroup(indices);
++      if (existing_group.has_value()) {
++        tsm->AddToExistingGroup(indices, gid);
++      }
++      tab_groups::TabGroupVisualData vis(
++          base::UTF8ToUTF16(title ? *title : "Argentum"),
++          ParseGroupColor(color ? *color : "blue"));
++      tsm->ChangeTabGroupVisuals(gid, vis);
++    }
++
++    base::DictValue res;
++    res.Set("synced", !indices.empty());
++    SendReply(client_fd, id, base::Value(std::move(res)));
++    return;
++  }
++
++  const std::string* target_id = params.FindString("targetId");
++  if (!target_id || target_id->empty()) {
++    SendError(client_fd, id, -32602, "missing targetId");
++    return;
++  }
++  content::WebContents* wc = FindWebContentsByTargetId(*target_id);
++  if (!wc) {
++    SendError(client_fd, id, -32004, "WebContents not found for targetId");
++    return;
++  }
++  EnsureObserved(wc, *target_id);
++
++  if (method == "tab.setMuted") {
++    const bool muted = params.FindBool("muted").value_or(false);
++    wc->SetAudioMuted(muted);
++    NotifyWebContentsAudioChanged(wc);
++    base::DictValue res;
++    res.Set("target_id", *target_id);
++    res.Set("muted", wc->IsAudioMuted());
++    res.Set("audible", wc->IsCurrentlyAudible());
++    SendReply(client_fd, id, base::Value(std::move(res)));
++    return;
++  }
++
++  if (method == "tab.getAudioState") {
++    base::DictValue res;
++    res.Set("target_id", *target_id);
++    res.Set("muted", wc->IsAudioMuted());
++    res.Set("audible", wc->IsCurrentlyAudible());
++    SendReply(client_fd, id, base::Value(std::move(res)));
++    return;
++  }
++
++  if (method == "page.executeIsolatedWorld") {
++    const std::string* expr = params.FindString("expression");
++    if (!expr) {
++      SendError(client_fd, id, -32602, "missing expression");
++      return;
++    }
++    content::RenderFrameHost* rfh = wc->GetPrimaryMainFrame();
++    if (!rfh || !rfh->IsRenderFrameLive()) {
++      SendError(client_fd, id, -32000, "primary main frame not live");
++      return;
++    }
++    auto cb = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++        base::BindOnce(
++            [](ControlBridge* bridge, int cfd, int64_t req_id,
++               base::Value val) {
++              bridge->SendReply(cfd, req_id, std::move(val));
++            },
++            this, client_fd, id),
++        base::Value());
++    rfh->ExecuteJavaScriptInIsolatedWorld(
++        base::UTF8ToUTF16(*expr), std::move(cb),
++        content::ISOLATED_WORLD_ID_CONTENT_END + 1);
++    return;
++  }
++
++  if (method == "page.captureScreenshot") {
++    std::string format =
++        params.FindString("format")
++            ? base::ToLowerASCII(*params.FindString("format"))
++            : "webp";
++    if (format == "jpg") {
++      format = "jpeg";
++    }
++    if (format != "webp" && format != "png" && format != "jpeg") {
++      SendError(client_fd, id, -32602, "unsupported screenshot format: " + format);
++      return;
++    }
++    const int quality = std::clamp(params.FindInt("quality").value_or(80), 1, 100);
++    const int max_w = std::max(0, params.FindInt("maxWidth").value_or(0));
++    const int max_h = std::max(0, params.FindInt("maxHeight").value_or(0));
++    const bool optimize_for_speed =
++        params.FindBool("optimizeForSpeed").value_or(false);
++
++    content::RenderWidgetHostView* view = wc->GetRenderWidgetHostView();
++    if (!view) {
++      SendError(client_fd, id, -32000, "no RenderWidgetHostView");
++      return;
++    }
++    auto capturer = std::make_unique<base::ScopedClosureRunner>(
++        wc->IncrementCapturerCount(gfx::Size(), /*stay_hidden=*/true,
++                                   /*stay_awake=*/true,
++                                   /*is_activity=*/false));
++    view->CopyFromSurface(
++        gfx::Rect(), gfx::Size(), base::Seconds(5),
++        base::BindPostTask(
++            content::GetUIThreadTaskRunner({}),
++            base::BindOnce(
++                [](ControlBridge* bridge,
++                   int cfd,
++                   int64_t req_id,
++                   std::string fmt,
++                   int qual,
++                   int max_w_px,
++                   int max_h_px,
++                   bool fast,
++                   std::unique_ptr<base::ScopedClosureRunner> cap_guard,
++                   const content::CopyFromSurfaceResult& result) {
++                  cap_guard.reset();
++                  if (!result.has_value() || result->bitmap.drawsNothing()) {
++                    bridge->SendError(cfd, req_id, -32000,
++                                      "CopyFromSurface failed");
++                    return;
++                  }
++                  SkBitmap bmp = result->bitmap;
++                  base::ThreadPool::PostTask(
++                      FROM_HERE, {base::TaskPriority::USER_VISIBLE},
++                      base::BindOnce(
++                          [](ControlBridge* br, int fd_out, int64_t rid,
++                             std::string f, int q, int mw, int mh, bool spd,
++                             SkBitmap src) {
++                            SkBitmap out = src;
++                            if ((mw > 0 && src.width() > mw) ||
++                                (mh > 0 && src.height() > mh)) {
++                              double scale = 1.0;
++                              if (mw > 0 && src.width() > mw) {
++                                scale = std::min(
++                                    scale, static_cast<double>(mw) / src.width());
++                              }
++                              if (mh > 0 && src.height() > mh) {
++                                scale = std::min(
++                                    scale,
++                                    static_cast<double>(mh) / src.height());
++                              }
++                              const int dst_w = std::max(
++                                  1, static_cast<int>(
++                                         std::lround(src.width() * scale)));
++                              const int dst_h = std::max(
++                                  1, static_cast<int>(
++                                         std::lround(src.height() * scale)));
++                              out = skia::ImageOperations::Resize(
++                                  src, skia::ImageOperations::RESIZE_GOOD,
++                                  dst_w, dst_h);
++                            }
++                            std::optional<std::vector<uint8_t>> encoded;
++                            if (f == "webp") {
++                              encoded = gfx::WebpCodec::Encode(out, q,
++                                                                spd ? 0 : -1);
++                            } else if (f == "jpeg") {
++                              encoded = gfx::JPEGCodec::Encode(out, q);
++                            } else {
++                              encoded =
++                                  spd ? gfx::PNGCodec::FastEncodeBGRASkBitmap(
++                                            out, false)
++                                      : gfx::PNGCodec::EncodeBGRASkBitmap(
++                                            out, false);
++                            }
++                            if (!encoded.has_value()) {
++                              br->SendError(fd_out, rid, -32000,
++                                            "failed to encode screenshot");
++                              return;
++                            }
++                            base::DictValue res;
++                            res.Set("data", base::Base64Encode(*encoded));
++                            res.Set("width", out.width());
++                            res.Set("height", out.height());
++                            br->SendReply(fd_out, rid,
++                                          base::Value(std::move(res)));
++                          },
++                          bridge, cfd, req_id, std::move(fmt), qual, max_w_px,
++                          max_h_px, fast, std::move(bmp)));
++                },
++                this, client_fd, id, std::move(format), quality, max_w, max_h,
++                optimize_for_speed, std::move(capturer))));
++    return;
++  }
++
++  if (method == "input.relativeMouseMove") {
++    const double dx = params.FindDouble("dx").value_or(0.0);
++    const double dy = params.FindDouble("dy").value_or(0.0);
++    content::RenderFrameHost* rfh = wc->GetPrimaryMainFrame();
++    content::RenderWidgetHost* rwh = rfh ? rfh->GetRenderWidgetHost() : nullptr;
++    if (!rwh) {
++      SendError(client_fd, id, -32000, "no RenderWidgetHost");
++      return;
++    }
++    blink::WebMouseEvent ev(blink::WebInputEvent::Type::kMouseMove,
++                            blink::WebInputEvent::kNoModifiers,
++                            base::TimeTicks::Now());
++    ev.movement_x = static_cast<int>(dx);
++    ev.movement_y = static_cast<int>(dy);
++    ev.is_raw_movement_event = true;
++    rwh->ForwardMouseEvent(ev);
++    base::DictValue res;
++    res.Set("ok", true);
++    SendReply(client_fd, id, base::Value(std::move(res)));
++    return;
++  }
++
++  if (method == "media.startVideoCapture") {
++    const std::string* sid = params.FindString("streamId");
++    if (!sid || sid->empty()) {
++      SendError(client_fd, id, -32602, "missing streamId");
++      return;
++    }
++    const std::string codec =
++        params.FindString("codec") ? *params.FindString("codec") : "vp9";
++    auto vs = std::make_unique<VizVideoSession>(
++        *sid, wc, codec, params.FindInt("maxWidth").value_or(1280),
++        params.FindInt("maxHeight").value_or(720),
++        params.FindInt("fps").value_or(15),
++        params.FindInt("bitrateKbps").value_or(1200),
++        base::BindRepeating([](const std::string& stream_id,
++                               std::vector<uint8_t> data, int width,
++                               int height) {
++          base::DictValue ev;
++          ev.Set("stream_id", stream_id);
++          ev.Set("data", base::Base64Encode(data));
++          ev.Set("width", width);
++          ev.Set("height", height);
++          ControlBridge::GetInstance()->EmitEvent("media.videoFrame",
++                                                  std::move(ev));
++        }));
++    vs->Start();
++    video_sessions_[*sid] = std::move(vs);
++    video_stream_targets_[*sid] = *target_id;
++    base::DictValue res;
++    res.Set("started", true);
++    res.Set("stream_id", *sid);
++    SendReply(client_fd, id, base::Value(std::move(res)));
++    return;
++  }
++
++  if (method == "media.startAudioLoopback") {
++    const std::string* sid = params.FindString("streamId");
++    if (!sid || sid->empty()) {
++      SendError(client_fd, id, -32602, "missing streamId");
++      return;
++    }
++    const std::string fmt =
++        params.FindString("format") ? *params.FindString("format") : "ogg";
++    auto as = std::make_unique<TabAudioSession>(
++        *sid, wc, fmt, params.FindInt("bitrateKbps").value_or(48),
++        params.FindInt("sampleRate").value_or(48000),
++        params.FindInt("channels").value_or(2),
++        params.FindBool("muteLocalOutput").value_or(false),
++        base::BindRepeating([](const std::string& stream_id,
++                               std::vector<uint8_t> data, int sample_rate,
++                               int channels, double rms) {
++          base::DictValue ev;
++          ev.Set("stream_id", stream_id);
++          ev.Set("data", base::Base64Encode(data));
++          ev.Set("sample_rate", sample_rate);
++          ev.Set("channels", channels);
++          ev.Set("rms", rms);
++          ControlBridge::GetInstance()->EmitEvent("media.audioChunk",
++                                                  std::move(ev));
++        }));
++    as->Start();
++    audio_sessions_[*sid] = std::move(as);
++    audio_stream_targets_[*sid] = *target_id;
++    base::DictValue res;
++    res.Set("started", true);
++    res.Set("stream_id", *sid);
++    SendReply(client_fd, id, base::Value(std::move(res)));
++    return;
++  }
++
++  SendError(client_fd, id, -32601, "unknown ControlBridge method: " + method);
++}
++
++content::WebContents* ControlBridge::FindWebContentsByTargetId(
++    const std::string& target_id) {
++  auto host = content::DevToolsAgentHost::GetForId(target_id);
++  return host ? host->GetWebContents() : nullptr;
++}
++
++void ControlBridge::EnsureObserved(content::WebContents* wc,
++                                   const std::string& target_id) {
++  if (!wc || observed_tabs_.contains(wc)) {
++    return;
++  }
++  observed_tabs_[wc] = std::make_unique<ObservedTab>(this, wc, target_id);
++}
++
++void ControlBridge::NotifyWebContentsAudioChanged(content::WebContents* wc) {
++  auto it = observed_tabs_.find(wc);
++  if (!wc || it == observed_tabs_.end()) {
++    return;
++  }
++  base::DictValue ev;
++  ev.Set("target_id", it->second->target_id());
++  ev.Set("muted", wc->IsAudioMuted());
++  ev.Set("audible", wc->IsCurrentlyAudible());
++  EmitEvent("tab.audioChanged", std::move(ev));
++}
++
++void ControlBridge::NotifyWebContentsDestroyed(const std::string& target_id) {
++  for (auto it = observed_tabs_.begin(); it != observed_tabs_.end();) {
++    if (it->second->target_id() == target_id) {
++      it = observed_tabs_.erase(it);
++    } else {
++      ++it;
++    }
++  }
++  for (auto it = video_stream_targets_.begin();
++       it != video_stream_targets_.end();) {
++    if (it->second == target_id) {
++      if (auto vit = video_sessions_.find(it->first);
++          vit != video_sessions_.end()) {
++        vit->second->Stop();
++        video_sessions_.erase(vit);
++      }
++      it = video_stream_targets_.erase(it);
++    } else {
++      ++it;
++    }
++  }
++  for (auto it = audio_stream_targets_.begin();
++       it != audio_stream_targets_.end();) {
++    if (it->second == target_id) {
++      if (auto ait = audio_sessions_.find(it->first);
++          ait != audio_sessions_.end()) {
++        ait->second->Stop();
++        audio_sessions_.erase(ait);
++      }
++      it = audio_stream_targets_.erase(it);
++    } else {
++      ++it;
++    }
++  }
++}
++
++void ControlBridge::EmitEvent(const std::string& method,
++                              base::DictValue params) {
++  base::DictValue msg;
++  msg.Set("method", method);
++  msg.Set("params", std::move(params));
++  std::optional<std::string> json = base::WriteJson(msg);
++  if (!json.has_value()) {
++    return;
++  }
++  json->push_back('\n');
++
++  base::AutoLock lock(clients_mu_);
++  for (SocketHandle fd : client_fds_) {
++    WriteAll(fd, json->data(), json->size());
++  }
++}
++
++void ControlBridge::SendReply(SocketHandle client_fd,
++                              int64_t id,
++                              base::Value result) {
++  base::DictValue msg;
++  msg.Set("id", static_cast<int>(id));
++  msg.Set("result", std::move(result));
++  if (auto json = base::WriteJson(msg)) {
++    json->push_back('\n');
++    WriteLineToClient(client_fd, *json);
++  }
++}
++
++void ControlBridge::SendError(SocketHandle client_fd,
++                              int64_t id,
++                              int code,
++                              const std::string& message) {
++  base::DictValue err;
++  err.Set("code", code);
++  err.Set("message", message);
++  base::DictValue msg;
++  msg.Set("id", static_cast<int>(id));
++  msg.Set("error", std::move(err));
++  if (auto json = base::WriteJson(msg)) {
++    json->push_back('\n');
++    WriteLineToClient(client_fd, *json);
++  }
++}
++
++void ControlBridge::WriteLineToClient(SocketHandle client_fd,
++                                      const std::string& line) {
++  base::AutoLock lock(clients_mu_);
++  if (std::find(client_fds_.begin(), client_fds_.end(), client_fd) ==
++      client_fds_.end()) {
++    return;
++  }
++  WriteAll(client_fd, line.data(), line.size());
++}
++
++}  // namespace argentum
