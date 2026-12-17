@@ -1113,25 +1113,33 @@ func (s *Server) registerNavigationAndInspectionTools() {
 			if err := capture(1); err != nil {
 				return ToolCallResult{}, err
 			}
-			// Chromium scales while it captures, which works for every format. A pixel is kept in
-			// hand so that its rounding stays within the limits.
+			// Chromium scales while it captures, which works for every format. If its rounding goes
+			// past a limit, it captures once more, a little smaller.
 			if w, h, err := media.ImageDimensions(imgBytes); err == nil && w > 0 && h > 0 {
-				fit := 1.0
-				if maxW > 0 && w > maxW {
-					fit = min(fit, float64(maxW-1)/float64(w))
+				fit := func(w, h int, margin float64) float64 {
+					f := 1.0
+					if maxW > 0 && w > maxW {
+						f = min(f, (float64(maxW)-margin)/float64(w))
+					}
+					if maxH > 0 && h > maxH {
+						f = min(f, (float64(maxH)-margin)/float64(h))
+					}
+					return f
 				}
-				if maxH > 0 && h > maxH {
-					fit = min(fit, float64(maxH-1)/float64(h))
-				}
-				if fit < 1 {
+				if scale := fit(w, h, 0); scale < 1 {
 					if clip == nil {
 						if _, _, sx, sy, err := layout(); err == nil {
 							clip = map[string]any{"x": sx, "y": sy, "width": vpW, "height": vpH}
 						}
 					}
 					if clip != nil {
-						if err := capture(fit); err != nil {
+						if err := capture(scale); err != nil {
 							return ToolCallResult{}, err
+						}
+						if w2, h2, err := media.ImageDimensions(imgBytes); err == nil && fit(w2, h2, 0) < 1 {
+							if err := capture(scale * fit(w2, h2, 0.5)); err != nil {
+								return ToolCallResult{}, err
+							}
 						}
 					}
 				}
