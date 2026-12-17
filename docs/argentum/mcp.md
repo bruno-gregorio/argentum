@@ -14,7 +14,7 @@ Argentum bundles a pure-Go Model Context Protocol (MCP 2025-11-25) server inside
 
 ## CLI Flags
 
-Parsed in [`argentum/go/cmd/argentum/launcher.go`](../../argentum/go/cmd/argentum/launcher.go):
+Parsed in [`argentum/go/cmd/argentum/launcher.go`](../../argentum/go/cmd/argentum/launcher.go). A [project config](configs.md) can set these per project:
 
 - `--mcp-port=<P>` (default `10787`, from silver's atomic mass 107.87; `0` selects an ephemeral port): Preferred loopback port (`127.0.0.1`). By default, if a live Argentum MCP server already owns port `P`, the launcher opens its URLs as new tabs in that running instance and exits cleanly (`0`) without opening a new window or bumping ports.
 - `--new-instance`: Starts a separate Argentum instance even when port `P` is already in use, scanning consecutive ports `P..P+N-1` up to `--mcp-max-ports`.
