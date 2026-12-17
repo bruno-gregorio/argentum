@@ -8,6 +8,7 @@ Guidelines and validation checks for submitting changes to Argentum while preser
 - Develop on the owning registered feature branch (or register a new branch at the end of **Squashable Branches (Squash Order)** in [rebasing.md](rebasing.md)) and regenerate `main` exclusively via `scripts/rebuild_main_squash.py`.
 - Follow the file ownership boundaries in [architecture.md](architecture.md); prefer additive files and patches over editing upstream files.
 - Keep feature-branch commits small, atomic, and separated by concern.
+- Update the docs in the same change as the behavior they describe, following the **Documentation Rules** in [AGENTS.md](../../AGENTS.md).
 
 ## Git Hooks & Branch Workflow
 
