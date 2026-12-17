@@ -33,6 +33,14 @@ func EncodeWAV16(pcmBytes []byte, sampleRate, channels int) []byte {
 	return out
 }
 
+// wavStreamHeader is a WAV header for a live stream, whose length is unknown.
+func wavStreamHeader(sampleRate, channels int) []byte {
+	h := EncodeWAV16(nil, sampleRate, channels)
+	binary.LittleEndian.PutUint32(h[4:8], 0xFFFFFFFF)
+	binary.LittleEndian.PutUint32(h[40:44], 0xFFFFFFFF)
+	return h
+}
+
 // GoertzelMagnitude computes the normalized DFT magnitude at targetHz over normalized [-1, 1] float samples.
 // Ideal for verifying pure sine tones (e.g., 440 Hz / 880 Hz) in E2E tests without external DSP libraries.
 func GoertzelMagnitude(samples []float64, sampleRate float64, targetHz float64) float64 {
