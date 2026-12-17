@@ -294,12 +294,13 @@ func TestMCP_PointerLockNativeRelativeDeltas(t *testing.T) {
 		"duration_ms": 60,
 	}, nil)
 
+	time.Sleep(150 * time.Millisecond) // The page receives the last movement in its next frame.
 	snap := readInputSnapshot(t, ctx, c, tab.ID)
 	if !snap.PointerLocked {
 		t.Fatalf("expected pointer lock engaged after clicking #lock-canvas, snap=%+v", snap)
 	}
-	if snap.RelMoveX == 0 || snap.RelMoveY == 0 {
-		t.Fatalf("expected non-zero movementX/movementY deltas under pointer lock, got relMoveX=%v relMoveY=%v", snap.RelMoveX, snap.RelMoveY)
+	if snap.RelMoveX != 120 || snap.RelMoveY != -45 {
+		t.Errorf("movement under pointer lock = %v,%v, want 120,-45", snap.RelMoveX, snap.RelMoveY)
 	}
 	if !snap.RelTrusted {
 		t.Fatalf("expected native ControlBridge mouse_move_relative events to have isTrusted=true")
