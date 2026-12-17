@@ -266,6 +266,7 @@ func runWithMCPSidecar(spec LaunchSpec) int {
 			DownloadDir:       opts.MCPDownloadDir,
 			DOMMirrorDir:      filepath.Join(discoveryDir, "mcp-dom"),
 			IsolatedByDefault: opts.MCPIsolated,
+			Spoofed:           spec.ConfigJSON != "",
 			Quotas: session.Quotas{
 				MaxSessions:     opts.MCPMaxSessions,
 				MaxTabsPerAgent: opts.MCPMaxTabsAgent,

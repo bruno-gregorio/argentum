@@ -570,7 +570,7 @@ func isFrameElement(name string) bool {
 }
 
 // snapshot returns the accessibility tree as lines, with each iframe's content indented below it.
-func (s *Server) snapshot(ctx context.Context, tab *session.Tab) ([]string, map[string]nodeRef, error) {
+func (s *Server) snapshot(ctx context.Context, tab *session.Tab, boxes bool) ([]string, map[string]nodeRef, error) {
 	refs := make(map[string]nodeRef)
 	inside := make(map[nodeRef]pageFrame) // <iframe> element -> its document
 	frames := s.frames(ctx, tab)
@@ -584,6 +584,7 @@ func (s *Server) snapshot(ctx context.Context, tab *session.Tab) ([]string, map[
 	}
 
 	var lines []string
+	lineRefs := make(map[int]nodeRef)
 	var visit func(ctx context.Context, f pageFrame, indent string) error
 	visit = func(ctx context.Context, f pageFrame, indent string) error {
 		var tree struct {
@@ -628,6 +629,7 @@ func (s *Server) snapshot(ctx context.Context, tab *session.Tab) ([]string, map[
 			if n.BackendDOMNodeID > 0 {
 				ref := fmt.Sprintf("e%d", len(refs)+1)
 				refs[ref] = node
+				lineRefs[len(lines)] = node
 				lines = append(lines, fmt.Sprintf("%s[%s] %s %q", indent, ref, role, name))
 			} else {
 				lines = append(lines, fmt.Sprintf("%s%s %q", indent, role, name))
@@ -649,6 +651,13 @@ func (s *Server) snapshot(ctx context.Context, tab *session.Tab) ([]string, map[
 	}
 	if err := visit(ctx, page, ""); err != nil {
 		return nil, nil, err
+	}
+	if boxes {
+		for i, node := range lineRefs {
+			if box, err := s.nodeBox(ctx, tab, node); err == nil { // Text and hidden elements have none.
+				lines[i] += fmt.Sprintf(" (x=%.0f y=%.0f w=%.0f h=%.0f)", box.X, box.Y, box.Width, box.Height)
+			}
+		}
 	}
 	return lines, refs, nil
 }
