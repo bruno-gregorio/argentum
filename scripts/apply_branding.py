@@ -109,7 +109,9 @@ def parse_symbolic_svg_commands(symbolic_svg_path: Path) -> list[SvgCmd]:
 
 
 def _fmt_num(val: float, decimals: int) -> str:
-    s = f"{val:.{decimals}f}".rstrip("0").rstrip(".")
+    s = f"{val:.{decimals}f}"
+    if "." in s:
+        s = s.rstrip("0").rstrip(".")
     return "0" if s == "-0" else s
 
 
