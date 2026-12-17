@@ -878,6 +878,19 @@ collectLoop:
 	return ogg.Bytes(), "audio/ogg", maxRMS, nil
 }
 
+// StreamOwner returns the tab of an active video or audio stream and the agent that started it.
+func (m *Manager) StreamOwner(streamID string) (tabID, agentID string, ok bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if st, found := m.videoByID[streamID]; found {
+		return st.TabID, st.AgentID, true
+	}
+	if st, found := m.audioByID[streamID]; found {
+		return st.TabID, st.AgentID, true
+	}
+	return "", "", false
+}
+
 // StopAllForAgent tears down all active video/audio streams owned by agentID.
 func (m *Manager) StopAllForAgent(agentID string) {
 	m.mu.RLock()

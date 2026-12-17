@@ -625,6 +625,11 @@ func (m *Manager) TransferTab(ctx context.Context, tabID, fromAgent, toAgent, to
 	if toSessionKey == "" {
 		toSessionKey = "default"
 	}
+	if fromAgent != "" { // Before creating a session for toAgent.
+		if _, err := m.GetTabForAgent(tabID, fromAgent, isAdmin); err != nil {
+			return nil, err
+		}
+	}
 	ac, ts, err := m.EnsureSession(ctx, toAgent, toSessionKey, "", "")
 	if err != nil {
 		return nil, err
@@ -653,8 +658,8 @@ func (m *Manager) TransferTab(ctx context.Context, tabID, fromAgent, toAgent, to
 	return tab, nil
 }
 
-// LockTab acquires a TTL-bounded exclusive interaction lease on a tab.
-func (m *Manager) LockTab(tabID, agentID string, ttl time.Duration) (time.Time, error) {
+// LockTab acquires a TTL-bounded exclusive interaction lease on one of agentID's tabs (or any if isAdmin).
+func (m *Manager) LockTab(tabID, agentID string, isAdmin bool, ttl time.Duration) (time.Time, error) {
 	if ttl <= 0 {
 		ttl = 30 * time.Second
 	}
@@ -663,6 +668,9 @@ func (m *Manager) LockTab(tabID, agentID string, ttl time.Duration) (time.Time, 
 	tab, ok := m.tabs[tabID]
 	if !ok {
 		return time.Time{}, fmt.Errorf("%w: %s", ErrTabNotFound, tabID)
+	}
+	if !isAdmin && tab.AgentID != agentID {
+		return time.Time{}, fmt.Errorf("%w: %s owned by %s", ErrAccessDenied, tabID, tab.AgentID)
 	}
 	now := time.Now()
 	if tab.LockedBy != "" && tab.LockedBy != agentID && now.Before(tab.LockExpiresAt) {
@@ -680,6 +688,9 @@ func (m *Manager) UnlockTab(tabID, agentID string, isAdmin bool) error {
 	tab, ok := m.tabs[tabID]
 	if !ok {
 		return fmt.Errorf("%w: %s", ErrTabNotFound, tabID)
+	}
+	if !isAdmin && tab.AgentID != agentID {
+		return fmt.Errorf("%w: %s owned by %s", ErrAccessDenied, tabID, tab.AgentID)
 	}
 	if !isAdmin && tab.LockedBy != "" && tab.LockedBy != agentID && time.Now().Before(tab.LockExpiresAt) {
 		return fmt.Errorf("%w: held by %s", ErrTabLocked, tab.LockedBy)

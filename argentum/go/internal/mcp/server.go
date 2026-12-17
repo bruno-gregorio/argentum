@@ -417,7 +417,7 @@ func (s *Server) handleCDPEvent(method, sessionID string, params json.RawMessage
 		if err := json.Unmarshal(params, &p); err != nil {
 			return
 		}
-		pol := s.events.Policies().Dialog
+		pol := s.events.DialogPolicy(tab.AgentID)
 		if pol == events.PolicyAutoAccept || pol == events.PolicyAutoDismiss {
 			accept := pol == events.PolicyAutoAccept
 			go func() {
