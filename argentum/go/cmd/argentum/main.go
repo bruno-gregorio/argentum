@@ -82,9 +82,8 @@ func main() {
 
 // runningMCPURL returns the MCP URL of the instance that now runs on the browser data folder, or "".
 func runningMCPURL(ctx context.Context, opts LauncherOptions) string {
-	info, err := mcp.ReadDiscoveryFile(resolveDiscoveryDir(opts))
-	if err != nil || info.Port <= 0 || opts.HasMCPPort && info.Port != opts.MCPPort ||
-		mcp.ProbeMCPPort(ctx, info.Port) != mcp.PortLiveArgentum {
+	info, ok := mcp.LiveInstance(ctx, resolveDiscoveryDir(opts))
+	if !ok || opts.HasMCPPort && info.Port != opts.MCPPort {
 		return ""
 	}
 	return info.MCPURL
