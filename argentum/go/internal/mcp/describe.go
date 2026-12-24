@@ -4,7 +4,7 @@ package mcp
 const instructions = `Argentum is a Chromium browser. Each tab is a real page that keeps running, visible and focused, while you work in another.
 
 Basic loop:
-1. tab_create opens a URL. Pass its tab_id to the other tools; without one they use your newest tab.
+1. tab_create opens a URL. Pass its tab_id to the other tools; without one they use your newest tab. A page that your tab opens, such as a popup or a link to a new tab, becomes your newest tab: find it with tabs_list.
 2. page_snapshot lists what is on the page, with a ref such as e12 for each element. Use screenshot when the look matters.
 3. Act with mouse_click, key_press, and the other input tools. Prefer ref or selector to coordinates. Take a new snapshot after the page changes, because it replaces the old refs.
 4. wait_for waits for text or an element. navigate returns when the document is parsed, not when later content has loaded.
@@ -27,7 +27,7 @@ const (
 // paramDocs describes the tools' parameters, by "tool.parameter" or, for all other tools that have
 // it, by "parameter".
 var paramDocs = map[string]string{
-	"tab_id":     "Tab to use. Defaults to your newest tab, or a new one if you have none.",
+	"tab_id":     "Tab to use. Defaults to your newest tab, which can be one that a page opened, or a new one if you have none.",
 	"coord_unit": coordUnits,
 	"ref":        "Element ref from page_snapshot, such as e12.",
 	"selector":   "CSS selector. The first match is used, in the page first and then in its iframes.",

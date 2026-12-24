@@ -331,41 +331,14 @@ func (m *Manager) CreateTabWithIsolation(ctx context.Context, agentID, sessionKe
 		}
 		targetID = targetRes.TargetID
 
-		rawAttach, err := m.browser.Send(ctx, "", "Target.attachToTarget", map[string]any{
-			"targetId": targetID,
-			"flatten":  true,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("Target.attachToTarget: %w", err)
-		}
-		var attachRes struct {
-			SessionID string `json:"sessionId"`
-		}
-		if err := json.Unmarshal(rawAttach, &attachRes); err != nil {
+		if cdpSessionID, err = m.attach(ctx, targetID); err != nil {
 			return nil, err
 		}
-		cdpSessionID = attachRes.SessionID
-
-		if _, err := m.browser.Send(ctx, cdpSessionID, "Page.enable", nil); err != nil {
-			return nil, fmt.Errorf("Page.enable: %w", err)
-		}
-		// Enable DOM/Accessibility without calling Runtime.enable.
-		_, _ = m.browser.Send(ctx, cdpSessionID, "DOM.enable", nil)
-		_, _ = m.browser.Send(ctx, cdpSessionID, "Accessibility.enable", nil)
-		_, _ = m.browser.Send(ctx, cdpSessionID, "Page.setInterceptFileChooserDialog", map[string]any{"enabled": true})
-		_ = m.ctrl.SetAgentControlled(ctx, targetID)
 
 		if urlToOpen != "about:blank" {
 			_, _ = m.browser.Send(ctx, cdpSessionID, "Page.navigate", map[string]any{"url": urlToOpen})
 		}
-		if winRaw, werr := m.browser.Send(ctx, "", "Browser.getWindowForTarget", map[string]any{"targetId": targetID}); werr == nil {
-			var winRes struct {
-				WindowID int `json:"windowId"`
-			}
-			if json.Unmarshal(winRaw, &winRes) == nil {
-				windowID = winRes.WindowID
-			}
-		}
+		windowID = m.windowOf(ctx, targetID)
 	} else {
 		n := m.nextID.Add(1)
 		targetID = fmt.Sprintf("target-%d", n)
@@ -384,6 +357,47 @@ func (m *Manager) CreateTabWithIsolation(ctx context.Context, agentID, sessionKe
 		CreatedAt:        time.Now().UTC(),
 	}
 
+	m.register(ctx, tab, ts.GroupColor)
+	return tab, nil
+}
+
+// attach opens a session for a page and turns on what every tab needs.
+func (m *Manager) attach(ctx context.Context, targetID string) (string, error) {
+	raw, err := m.browser.Send(ctx, "", "Target.attachToTarget", map[string]any{
+		"targetId": targetID,
+		"flatten":  true,
+	})
+	if err != nil {
+		return "", fmt.Errorf("Target.attachToTarget: %w", err)
+	}
+	var res struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return "", err
+	}
+	if _, err := m.browser.Send(ctx, res.SessionID, "Page.enable", nil); err != nil {
+		return "", fmt.Errorf("Page.enable: %w", err)
+	}
+	// Enable DOM/Accessibility without calling Runtime.enable.
+	_, _ = m.browser.Send(ctx, res.SessionID, "DOM.enable", nil)
+	_, _ = m.browser.Send(ctx, res.SessionID, "Accessibility.enable", nil)
+	_, _ = m.browser.Send(ctx, res.SessionID, "Page.setInterceptFileChooserDialog", map[string]any{"enabled": true})
+	_ = m.ctrl.SetAgentControlled(ctx, targetID)
+	return res.SessionID, nil
+}
+
+func (m *Manager) windowOf(ctx context.Context, targetID string) int {
+	var res struct {
+		WindowID int `json:"windowId"`
+	}
+	if raw, err := m.browser.Send(ctx, "", "Browser.getWindowForTarget", map[string]any{"targetId": targetID}); err == nil {
+		_ = json.Unmarshal(raw, &res)
+	}
+	return res.WindowID
+}
+
+func (m *Manager) register(ctx context.Context, tab *Tab, groupColor string) {
 	m.mu.Lock()
 	m.tabs[tab.ID] = tab
 	m.byTarget[tab.TargetID] = tab.ID
@@ -392,12 +406,46 @@ func (m *Manager) CreateTabWithIsolation(ctx context.Context, agentID, sessionKe
 
 	if m.browser != nil {
 		// After registering the tab, so that the sessions of its iframes can be matched to it.
-		_, _ = m.browser.Send(ctx, cdpSessionID, "Target.setAutoAttach", AutoAttachFrames())
+		_, _ = m.browser.Send(ctx, tab.SessionID, "Target.setAutoAttach", AutoAttachFrames())
 	}
 	if m.ctrl != nil && m.ctrl.Available() {
-		m.syncSessionTabGroup(ctx, agentID, sessionKey, ts.GroupColor)
+		m.syncSessionTabGroup(ctx, tab.AgentID, tab.SessionKey, groupColor)
 	}
+}
+
+// AdoptTab gives a page that a tab opened to the same agent and session.
+func (m *Manager) AdoptTab(ctx context.Context, opener *Tab, targetID, url, title string) (*Tab, error) {
+	cdpSessionID, err := m.attach(ctx, targetID)
+	if err != nil {
+		return nil, err
+	}
+	tab := &Tab{
+		ID:        fmt.Sprintf("tab-%d", m.nextID.Add(1)),
+		TargetID:  targetID,
+		SessionID: cdpSessionID,
+		WindowID:  m.windowOf(ctx, targetID),
+		URL:       url,
+		Title:     title,
+		CreatedAt: time.Now().UTC(),
+	}
+	var color string
+	m.mu.RLock()
+	tab.AgentID, tab.SessionKey, tab.BrowserContextID = opener.AgentID, opener.SessionKey, opener.BrowserContextID
+	if ts, ok := m.sessions[sessionMapKey(tab.AgentID, tab.SessionKey)]; ok {
+		color = ts.GroupColor
+	}
+	m.mu.RUnlock()
+	m.register(ctx, tab, color)
 	return tab, nil
+}
+
+// ForgetTab removes a tab that is already closed from tracking.
+func (m *Manager) ForgetTab(tab *Tab) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.tabs, tab.ID)
+	delete(m.byTarget, tab.TargetID)
+	delete(m.byCDP, tab.SessionID)
 }
 
 func (m *Manager) syncSessionTabGroup(ctx context.Context, agentID, sessionKey, color string) {
@@ -571,11 +619,7 @@ func (m *Manager) CloseTab(ctx context.Context, tabID, agentID string, isAdmin b
 	if m.browser != nil {
 		_, _ = m.browser.Send(ctx, "", "Target.closeTarget", map[string]any{"targetId": tab.TargetID})
 	}
-	m.mu.Lock()
-	delete(m.tabs, tab.ID)
-	delete(m.byTarget, tab.TargetID)
-	delete(m.byCDP, tab.SessionID)
-	m.mu.Unlock()
+	m.ForgetTab(tab)
 	return nil
 }
 

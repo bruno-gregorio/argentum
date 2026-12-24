@@ -41,6 +41,7 @@ Headless runs, automatic or explicit, use a 1920x1080 screen instead of Chromium
 - **Permissions**: `permission_respond` applies to the calling agent's profile or `BrowserContext` only.
 - **Session key**: Names a task of the agent (`--mcp-session-key`, `X-Argentum-Session-Key`, or `session_key`). Each task has its own tab group, but shares the agent's logins.
 - **Default tab**: Tools called without `tab_id` use the newest tab of the task, or else of the agent.
+- **Pages opened by a tab**: A popup or a link to a new tab becomes a tab of the same agent and task, and so its newest one. A tab that closes itself leaves `tabs_list`.
 - **Admin**: A client that sends `X-Argentum-Role: admin`, or `_meta.role` `admin` in `initialize`, can use every agent's tabs. The server does not authenticate it, so agent IDs keep cooperating agents apart but are no protection against a hostile local program.
 
 ## Capabilities & Completeness

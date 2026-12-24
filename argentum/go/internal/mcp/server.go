@@ -233,9 +233,11 @@ func NewServer(cfg ServerConfig) *Server {
 		if cfg.DownloadDir != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), startupBrowserCallTimeout)
 			_ = s.sessions.SetDownloadBehavior(ctx, "allowAndName", cfg.DownloadDir)
-			_, _ = s.browser.Send(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}) // For trackOpener.
 			cancel()
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), startupBrowserCallTimeout)
+		_, _ = s.browser.Send(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}) // For openedPage.
+		cancel()
 	}
 	if s.ctrl != nil {
 		s.unsubCtrl = s.ctrl.OnEvent(s.handleControlEvent)
@@ -531,9 +533,11 @@ func (s *Server) handleCDPEvent(method, sessionID string, params json.RawMessage
 
 	case "Target.targetCreated":
 		s.trackOpener(params)
+		go s.openedPage(params)
 
 	case "Target.targetDestroyed":
 		s.forgetOpener(params)
+		s.closedPage(params)
 
 	case "Page.frameNavigated":
 		if !hasTab {

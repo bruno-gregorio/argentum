@@ -188,4 +188,36 @@ func TestMCP_PreviewPage(t *testing.T) {
 		}
 	})
 
+	run("opened_tabs_are_listed", func(t *testing.T) {
+		type tabInfo struct {
+			ID    string `json:"tab_id"`
+			Title string `json:"title"`
+		}
+		list := func() []tabInfo {
+			var out struct {
+				Tabs []tabInfo `json:"tabs"`
+			}
+			mustCallToolJSON(t, f.ctx, f.c, "tabs_list", map[string]any{}, &out)
+			return out.Tabs
+		}
+		f.call("mouse_click", map[string]any{"selector": "#popup"})
+		var popup string
+		for deadline := time.Now().Add(5 * time.Second); popup == "" && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			for _, tab := range list() {
+				if tab.ID != f.tabID {
+					popup = tab.ID
+				}
+			}
+		}
+		if popup == "" {
+			t.Fatal("the popup is not listed")
+		}
+		mustCallToolJSON(t, f.ctx, f.c, "wait_for", map[string]any{"tab_id": popup, "text": "popup page"}, nil)
+		mustCallToolJSON(t, f.ctx, f.c, "mouse_click", map[string]any{"tab_id": popup, "selector": "#close"}, nil)
+		for deadline := time.Now().Add(5 * time.Second); len(list()) != 1; time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the popup closed itself, but the tabs are %+v", list())
+			}
+		}
+	})
 }

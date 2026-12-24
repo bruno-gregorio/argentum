@@ -453,7 +453,7 @@ func (s *Server) registerSessionAndTabTools() {
 		return jsonResult(map[string]any{"imported": true, "agent_id": aid}), nil
 	})
 
-	s.addTool("tabs_list", "List your tabs, oldest first.", map[string]any{
+	s.addTool("tabs_list", "List your tabs, oldest first. Includes pages that your tabs opened, such as popups.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"session_key": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -491,11 +491,7 @@ func (s *Server) registerSessionAndTabTools() {
 			return ToolCallResult{}, err
 		}
 		_, _ = s.input.ReleaseAllKeys(ctx, input.TabRef{TabID: tb.ID, TargetID: tb.TargetID, CDPSessionID: tb.SessionID})
-		s.media.StopVideoForTab(tid)
-		s.media.StopAudioForTab(tid)
-		s.events.ClearTab(tid)
-		s.clearTabDOMMirror(tid)
-		s.forgetFrames(tid)
+		s.cleanUpTab(tid)
 		if err := s.sessions.CloseTab(ctx, tid, ms.AgentID, ms.IsAdmin); err != nil {
 			return ToolCallResult{}, err
 		}
