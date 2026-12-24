@@ -6,7 +6,7 @@ const instructions = `Argentum is a Chromium browser. Each tab is a real page th
 Basic loop:
 1. tab_create opens a URL. Pass its tab_id to the other tools; without one they use your newest tab. A page that your tab opens, such as a popup or a link to a new tab, becomes your newest tab: find it with tabs_list.
 2. page_snapshot lists what is on the page, with a ref such as e12 for each element. Use screenshot when the look matters.
-3. Act with mouse_click, key_press, and the other input tools. Prefer ref or selector to coordinates. Take a new snapshot after the page changes, because it replaces the old refs.
+3. Act with mouse_click, key_press, and the other input tools. Prefer ref or selector to coordinates: the element is scrolled into view first. Take a new snapshot after the page changes, because it replaces the old refs.
 4. wait_for waits for text or an element. navigate returns when the document is parsed, not when later content has loaded.
 
 Typing: click the field, then send one key_press step per character with input_sequence. key accepts any single character or a name such as Enter.
@@ -130,8 +130,6 @@ var paramDocs = map[string]string{
 	"mouse_move_relative.dy":          "Pixels to move down, or up if negative.",
 	"mouse_move_relative.steps":       "Number of movements to split it into.",
 	"mouse_move_relative.duration_ms": "Spread the steps over this time.",
-	"touch_tap.x":                     "Horizontal position.",
-	"touch_tap.y":                     "Vertical position.",
 	"touch_swipe.steps":               "Number of movements. Defaults to 8.",
 	"touch_swipe.duration_ms":         "Spread the steps over this time.",
 	"touch_pinch.cx":                  "Horizontal center between the fingers, in CSS pixels.",

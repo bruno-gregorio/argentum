@@ -9,6 +9,16 @@ import (
 	"github.com/bruno-gregorio/argentum/argentum/go/internal/session"
 )
 
+// awaitFrame waits, for up to 250 ms, until a document has drawn what earlier calls changed.
+func (s *Server) awaitFrame(ctx context.Context, f pageFrame) {
+	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	if world, err := s.frameWorld(ctx, f); err == nil {
+		_, _ = s.evaluate(ctx, f.session, map[string]any{"contextId": world,
+			"expression": `new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(0))))`})
+	}
+}
+
 func sleep(ctx context.Context, d time.Duration) error {
 	select {
 	case <-ctx.Done():
@@ -100,4 +110,29 @@ func (s *Server) moveInHistory(ctx context.Context, tab *session.Tab, by int) er
 		var now history
 		return s.sendFrame(ctx, tab.SessionID, "Page.getNavigationHistory", nil, &now) == nil && now.CurrentIndex == to
 	})
+}
+
+// waitScrollEnd waits until what was under the pointer before a scroll stops moving.
+func (s *Server) waitScrollEnd(ctx context.Context, tab *session.Tab, node nodeRef) {
+	var last []float64
+	steady := 0
+	for deadline := time.Now().Add(settleTimeout); steady < 2 && time.Now().Before(deadline); {
+		if sleep(ctx, settleStep) != nil {
+			return
+		}
+		var box boxModel
+		if s.sendFrame(ctx, node.session, "DOM.getBoxModel", map[string]any{"backendNodeId": node.backendID}, &box) != nil {
+			return // Lists drop rows that leave the view.
+		}
+		quad, err := s.sessionToPage(ctx, tab, node.session, box.Model.Border)
+		if err != nil {
+			return
+		}
+		if last != nil && sameQuad(quad, last) {
+			steady++
+		} else {
+			steady = 0
+		}
+		last = quad
+	}
 }

@@ -241,23 +241,9 @@ type boxBounds struct {
 // resolveElementBox finds an element by ref or CSS selector, in the page or its iframes, and returns
 // its box in page coordinates.
 func (s *Server) resolveElementBox(ctx context.Context, tab *session.Tab, ref, selector string) (boxBounds, nodeRef, error) {
-	if s.browser == nil {
-		return boxBounds{}, nodeRef{}, errors.New("browser unavailable")
-	}
-	var node nodeRef
-	switch {
-	case ref != "":
-		var ok bool
-		if node, ok = s.refNode(tab, ref); !ok {
-			return boxBounds{}, node, fmt.Errorf("unknown element ref %q (call page_snapshot first)", ref)
-		}
-	case selector != "":
-		var err error
-		if node, err = s.findNode(ctx, tab, selector); err != nil {
-			return boxBounds{}, node, err
-		}
-	default:
-		return boxBounds{}, node, errors.New("either ref or selector is required")
+	node, err := s.findElement(ctx, tab, ref, selector)
+	if err != nil {
+		return boxBounds{}, node, err
 	}
 	box, err := s.nodeBox(ctx, tab, node)
 	if err != nil {
@@ -276,52 +262,7 @@ func (s *Server) nodeBox(ctx context.Context, tab *session.Tab, node nodeRef) (b
 	if err != nil {
 		return boxBounds{}, err
 	}
-
-	minX, maxX := quad[0], quad[0]
-	minY, maxY := quad[1], quad[1]
-	for i := 0; i+1 < len(quad); i += 2 {
-		if quad[i] < minX {
-			minX = quad[i]
-		}
-		if quad[i] > maxX {
-			maxX = quad[i]
-		}
-		if quad[i+1] < minY {
-			minY = quad[i+1]
-		}
-		if quad[i+1] > maxY {
-			maxY = quad[i+1]
-		}
-	}
-	return boxBounds{X: minX, Y: minY, Width: maxX - minX, Height: maxY - minY}, nil
-}
-
-func (s *Server) resolveTargetPoint(ctx context.Context, tab *session.Tab, args map[string]any) (float64, float64, error) {
-	if ref := argStr(args, "ref"); ref != "" {
-		box, _, err := s.resolveElementBox(ctx, tab, ref, "")
-		if err != nil {
-			return 0, 0, err
-		}
-		return box.CenterX, box.CenterY, nil
-	}
-	if sel := argStr(args, "selector"); sel != "" {
-		box, _, err := s.resolveElementBox(ctx, tab, "", sel)
-		if err != nil {
-			return 0, 0, err
-		}
-		return box.CenterX, box.CenterY, nil
-	}
-	x, okX := argFloat(args, "x")
-	y, okY := argFloat(args, "y")
-	if !okX || !okY {
-		return 0, 0, errors.New("x and y (or ref / selector) are required")
-	}
-	unit := argStr(args, "coord_unit")
-	if strings.EqualFold(unit, "percent") || unit == "%" || strings.EqualFold(unit, "pct") {
-		vpW, vpH := s.tabViewport(ctx, tab)
-		return input.ResolveCoords(x, y, unit, vpW, vpH)
-	}
-	return input.ResolveCoords(x, y, unit, 0, 0)
+	return quadBounds(quad), nil
 }
 
 func (s *Server) registerTools() {
@@ -1241,7 +1182,7 @@ func (s *Server) registerInputTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "released": released}), nil
 	})
 
-	s.addTool("mouse_move", "Move the pointer to an element or position.", map[string]any{
+	s.addTool("mouse_move", "Move the pointer to an element or position. Scrolls the element into view first.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id": map[string]any{"type": "string"}, "x": map[string]any{"type": "number"}, "y": map[string]any{"type": "number"},
@@ -1253,19 +1194,19 @@ func (s *Server) registerInputTools() {
 		if err != nil {
 			return ToolCallResult{}, err
 		}
-		x, y, err := s.resolveTargetPoint(ctx, tab, args)
+		at, err := s.resolveTargetPoint(ctx, tab, args)
 		if err != nil {
 			return ToolCallResult{}, err
 		}
 		steps, _ := argInt(args, "steps")
 		dur, _ := argInt(args, "duration_ms")
 		err = s.sessions.WithTabLock(tab.ID, ms.AgentID, ms.IsAdmin, func(t *session.Tab) error {
-			return s.input.MouseMove(ctx, input.TabRef{TabID: t.ID, TargetID: t.TargetID, CDPSessionID: t.SessionID}, x, y, steps, dur)
+			return s.input.MouseMove(ctx, input.TabRef{TabID: t.ID, TargetID: t.TargetID, CDPSessionID: t.SessionID}, at.X, at.Y, steps, dur)
 		})
 		if err != nil {
 			return ToolCallResult{}, err
 		}
-		return jsonResult(map[string]any{"x": x, "y": y}), nil
+		return jsonResult(map[string]any{"x": at.X, "y": at.Y}), nil
 	})
 
 	s.addTool("mouse_down", "Press a mouse button and keep it held until mouse_up.", map[string]any{
@@ -1281,10 +1222,11 @@ func (s *Server) registerInputTools() {
 		hasXY := hasX && hasY || argStr(args, "ref") != "" || argStr(args, "selector") != ""
 		var x, y float64
 		if hasXY {
-			x, y, err = s.resolveTargetPoint(ctx, tab, args)
+			at, err := s.resolveTargetPoint(ctx, tab, args)
 			if err != nil {
 				return ToolCallResult{}, err
 			}
+			x, y = at.X, at.Y
 		}
 		err = s.sessions.WithTabLock(tab.ID, ms.AgentID, ms.IsAdmin, func(t *session.Tab) error {
 			return s.input.MouseDown(ctx, input.TabRef{TabID: t.ID, TargetID: t.TargetID, CDPSessionID: t.SessionID}, argStr(args, "button"), hasXY, x, y, 1)
@@ -1308,10 +1250,11 @@ func (s *Server) registerInputTools() {
 		hasXY := hasX && hasY || argStr(args, "ref") != "" || argStr(args, "selector") != ""
 		var x, y float64
 		if hasXY {
-			x, y, err = s.resolveTargetPoint(ctx, tab, args)
+			at, err := s.resolveTargetPoint(ctx, tab, args)
 			if err != nil {
 				return ToolCallResult{}, err
 			}
+			x, y = at.X, at.Y
 		}
 		err = s.sessions.WithTabLock(tab.ID, ms.AgentID, ms.IsAdmin, func(t *session.Tab) error {
 			return s.input.MouseUp(ctx, input.TabRef{TabID: t.ID, TargetID: t.TargetID, CDPSessionID: t.SessionID}, argStr(args, "button"), hasXY, x, y, 1)
@@ -1322,7 +1265,7 @@ func (s *Server) registerInputTools() {
 		return jsonResult(map[string]any{"ok": true}), nil
 	})
 
-	s.addTool("mouse_click", "Click the center of an element, or a position.", map[string]any{
+	s.addTool("mouse_click", "Click the center of an element, or a position. Scrolls the element into view and waits until it stops moving. Fails if it is not visible. If another element is in front of it, the click goes there, and covered_by names that element.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id": map[string]any{"type": "string"}, "x": map[string]any{"type": "number"}, "y": map[string]any{"type": "number"},
@@ -1334,22 +1277,27 @@ func (s *Server) registerInputTools() {
 		if err != nil {
 			return ToolCallResult{}, err
 		}
-		x, y, err := s.resolveTargetPoint(ctx, tab, args)
+		at, err := s.resolveTargetPoint(ctx, tab, args)
 		if err != nil {
 			return ToolCallResult{}, err
 		}
+		front := s.coveredBy(ctx, at)
 		cc, _ := argInt(args, "click_count")
 		hm, _ := argInt(args, "hold_ms")
 		err = s.sessions.WithTabLock(tab.ID, ms.AgentID, ms.IsAdmin, func(t *session.Tab) error {
-			return s.input.MouseClick(ctx, input.TabRef{TabID: t.ID, TargetID: t.TargetID, CDPSessionID: t.SessionID}, x, y, argStr(args, "button"), cc, hm)
+			return s.input.MouseClick(ctx, input.TabRef{TabID: t.ID, TargetID: t.TargetID, CDPSessionID: t.SessionID}, at.X, at.Y, argStr(args, "button"), cc, hm)
 		})
 		if err != nil {
 			return ToolCallResult{}, err
 		}
-		return jsonResult(map[string]any{"clicked": map[string]any{"x": x, "y": y}}), nil
+		out := map[string]any{"clicked": map[string]any{"x": at.X, "y": at.Y}}
+		if front != "" {
+			out["covered_by"] = front
+		}
+		return jsonResult(out), nil
 	})
 
-	s.addTool("mouse_wheel", "Scroll with the mouse wheel.", map[string]any{
+	s.addTool("mouse_wheel", "Scroll with the mouse wheel, and wait until the scrolling ends.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id": map[string]any{"type": "string"}, "x": map[string]any{"type": "number"}, "y": map[string]any{"type": "number"},
@@ -1362,24 +1310,32 @@ func (s *Server) registerInputTools() {
 		}
 		x, y := 100.0, 100.0
 		if _, ok := argFloat(args, "x"); ok {
-			x, y, err = s.resolveTargetPoint(ctx, tab, args)
+			at, err := s.resolveTargetPoint(ctx, tab, args)
 			if err != nil {
 				return ToolCallResult{}, err
 			}
+			x, y = at.X, at.Y
 		}
 		dx, _ := argFloat(args, "delta_x")
 		dy, _ := argFloat(args, "delta_y")
 		steps, _ := argInt(args, "steps")
+		var under nodeRef
+		if s.browser != nil {
+			under, _ = s.nodeAt(ctx, tab, x, y)
+		}
 		err = s.sessions.WithTabLock(tab.ID, ms.AgentID, ms.IsAdmin, func(t *session.Tab) error {
 			return s.input.MouseWheel(ctx, input.TabRef{TabID: t.ID, TargetID: t.TargetID, CDPSessionID: t.SessionID}, x, y, dx, dy, steps)
 		})
 		if err != nil {
 			return ToolCallResult{}, err
 		}
+		if under.backendID != 0 && !s.dialogOpen(tab.ID) {
+			s.waitScrollEnd(ctx, tab, under)
+		}
 		return jsonResult(map[string]any{"ok": true}), nil
 	})
 
-	s.addTool("drag_and_drop", "Drag from one element or position to another, or drop local files on the page.", map[string]any{
+	s.addTool("drag_and_drop", "Drag from one element or position to another, or drop local files on the page. Scrolls the elements into view first; both must fit in the viewport together.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id":           map[string]any{"type": "string"},
@@ -1409,12 +1365,18 @@ func (s *Server) registerInputTools() {
 			vpW, vpH = s.tabViewport(ctx, tab)
 		}
 		var sx, sy, ex, ey float64
-		if sref := argStr(args, "start_ref"); sref != "" {
-			b, _, err := s.resolveElementBox(ctx, tab, sref, "")
+		sref, eref := argStr(args, "start_ref"), argStr(args, "end_ref")
+		if eref != "" { // Before the start, so that the start is in view when the drag begins.
+			if _, err := s.resolveTargetPoint(ctx, tab, map[string]any{"ref": eref}); err != nil {
+				return ToolCallResult{}, err
+			}
+		}
+		if sref != "" {
+			at, err := s.resolveTargetPoint(ctx, tab, map[string]any{"ref": sref})
 			if err != nil {
 				return ToolCallResult{}, err
 			}
-			sx, sy = b.CenterX, b.CenterY
+			sx, sy = at.X, at.Y
 		} else {
 			rawSX, _ := argFloat(args, "start_x")
 			rawSY, _ := argFloat(args, "start_y")
@@ -1423,7 +1385,7 @@ func (s *Server) registerInputTools() {
 				return ToolCallResult{}, err
 			}
 		}
-		if eref := argStr(args, "end_ref"); eref != "" {
+		if eref != "" {
 			b, _, err := s.resolveElementBox(ctx, tab, eref, "")
 			if err != nil {
 				return ToolCallResult{}, err
@@ -1553,25 +1515,30 @@ func (s *Server) registerInputTools() {
 		return jsonResult(map[string]any{"dx": dx, "dy": dy}), nil
 	})
 
-	s.addTool("touch_tap", "Tap a position with one finger.", map[string]any{
+	s.addTool("touch_tap", "Tap an element or a position with one finger. Scrolls and checks the element as mouse_click does.", map[string]any{
 		"type":       "object",
-		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "x": map[string]any{"type": "number"}, "y": map[string]any{"type": "number"}, "coord_unit": map[string]any{"type": "string"}},
+		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "x": map[string]any{"type": "number"}, "y": map[string]any{"type": "number"}, "coord_unit": map[string]any{"type": "string"}, "ref": map[string]any{"type": "string"}, "selector": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tab, err := s.resolveTab(ctx, ms, args)
 		if err != nil {
 			return ToolCallResult{}, err
 		}
-		x, y, err := s.resolveTargetPoint(ctx, tab, args)
+		at, err := s.resolveTargetPoint(ctx, tab, args)
 		if err != nil {
 			return ToolCallResult{}, err
 		}
+		front := s.coveredBy(ctx, at)
 		err = s.sessions.WithTabLock(tab.ID, ms.AgentID, ms.IsAdmin, func(t *session.Tab) error {
-			return s.input.TouchTap(ctx, input.TabRef{TabID: t.ID, TargetID: t.TargetID, CDPSessionID: t.SessionID}, x, y)
+			return s.input.TouchTap(ctx, input.TabRef{TabID: t.ID, TargetID: t.TargetID, CDPSessionID: t.SessionID}, at.X, at.Y)
 		})
 		if err != nil {
 			return ToolCallResult{}, err
 		}
-		return jsonResult(map[string]any{"x": x, "y": y}), nil
+		out := map[string]any{"x": at.X, "y": at.Y}
+		if front != "" {
+			out["covered_by"] = front
+		}
+		return jsonResult(out), nil
 	})
 
 	s.addTool("touch_swipe", "Swipe with one finger.", map[string]any{

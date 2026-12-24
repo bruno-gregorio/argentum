@@ -162,6 +162,61 @@ func TestMCP_PreviewPage(t *testing.T) {
 		sub(name, func(t *testing.T) { reset(); fn(t) })
 	}
 
+	run("click_scrolls_to_its_target", func(t *testing.T) {
+		for _, id := range []string{"far", "deep", "last", "inline"} {
+			f.call("mouse_click", map[string]any{"selector": "#" + id})
+			if !f.logged("click " + id) {
+				t.Errorf("#%s got no click: %v", id, f.inApp("log"))
+			}
+		}
+	})
+	run("click_by_ref_scrolls_too", func(t *testing.T) {
+		snap, _ := f.call("page_snapshot", nil)["snapshot"].(string)
+		for _, line := range strings.Split(snap, "\n") {
+			if strings.Contains(line, `button "last"`) {
+				ref := line[strings.Index(line, "[")+1 : strings.Index(line, "]")]
+				f.call("mouse_click", map[string]any{"ref": ref})
+			}
+		}
+		if !f.logged("click last") {
+			t.Errorf("no click: %v", f.inApp("log"))
+		}
+	})
+	run("click_right_after_wheel", func(t *testing.T) {
+		f.inApp(`scrollTo(0, 2800); 0`)
+		f.call("mouse_wheel", map[string]any{"x": 720, "y": 300, "delta_y": 300, "steps": 2})
+		f.call("mouse_click", map[string]any{"selector": "#far"})
+		if !f.logged("click far") {
+			t.Errorf("no click: %v", f.inApp("log"))
+		}
+	})
+	run("click_waits_for_an_animation", func(t *testing.T) {
+		f.call("mouse_click", map[string]any{"selector": "#opens"})
+		f.call("mouse_click", map[string]any{"selector": "#choice"})
+		if !f.logged("click choice") {
+			t.Errorf("no click: %v", f.inApp("log"))
+		}
+	})
+	run("click_reports_what_it_cannot_hit", func(t *testing.T) {
+		for _, id := range []string{"hidden", "flat"} {
+			if msg := f.fails("mouse_click", map[string]any{"selector": "#" + id}); !strings.Contains(msg, "not visible") {
+				t.Errorf("#%s: %q", id, msg)
+			}
+		}
+		out, _ := json.Marshal(f.call("mouse_click", map[string]any{"selector": "#under"}))
+		if !strings.Contains(string(out), "covered_by") || !strings.Contains(string(out), "cover") {
+			t.Errorf("covered button: %s", out)
+		}
+		out, _ = json.Marshal(f.call("mouse_click", map[string]any{"selector": "#pad"}))
+		if strings.Contains(string(out), "covered_by") {
+			t.Errorf("free button: %s", out)
+		}
+	})
+	run("move_scrolls_to_its_target", func(t *testing.T) {
+		if y := num(f.call("mouse_move", map[string]any{"selector": "#far"})["y"]); y < 0 || y > 788 {
+			t.Errorf("pointer at y=%v", y)
+		}
+	})
 	run("pointer_events_reach_the_app", func(t *testing.T) {
 		f.call("mouse_click", map[string]any{"selector": "#pad"})
 		f.call("touch_tap", map[string]any{"selector": "#pad"})
