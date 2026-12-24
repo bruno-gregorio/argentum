@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -185,6 +186,47 @@ func TestMCP_PreviewPage(t *testing.T) {
 			{"type": "key_down", "key": "d"}, {"type": "wait", "duration_ms": 900}, {"type": "key_up", "key": "d"}}})
 		if d, r := num(f.inApp("frames.d||0")), num(f.inApp("frames.repeat||0")); d < 40 || r < 5 {
 			t.Errorf("held for %v frames with %v repeats", d, r)
+		}
+	})
+
+	run("rects_far_inside_a_frame_are_exact", func(t *testing.T) {
+		q, _ := json.Marshal(f.call("dom_query", map[string]any{"selector": "#last"}))
+		var out struct {
+			Elements []struct {
+				Rect struct{ Y float64 } `json:"rect"`
+			} `json:"elements"`
+		}
+		_ = json.Unmarshal(q, &out)
+		want := num(f.inApp(`last.getBoundingClientRect().y`)) + num(f.call("eval_js", map[string]any{"expression": `document.querySelector("#app").getBoundingClientRect().y`})["value"])
+		if len(out.Elements) != 1 || abs(out.Elements[0].Rect.Y-want) > 0.6 {
+			t.Errorf("rect %+v, want y=%v", out.Elements, want)
+		}
+	})
+	run("reading_form_fields", func(t *testing.T) {
+		f.inApp(`area.value = "typed words"; 0`)
+		q, _ := json.Marshal(f.call("dom_query", map[string]any{"selector": "#field, #area"}))
+		if !strings.Contains(string(q), "Type a new task") || !strings.Contains(string(q), "typed words") {
+			t.Errorf("dom_query: %s", q)
+		}
+		mirror := f.call("dom_mirror", nil)
+		path, _ := mirror["path"].(string)
+		if xml, err := os.ReadFile(path); err != nil || !strings.Contains(string(xml), "typed words") {
+			t.Errorf("dom_mirror has no typed text: %v %v", mirror, err)
+		}
+		for query, want := range map[string]float64{"typed words": 1, "Type a new": 1, "hunter2": 0} {
+			if got := num(f.call("find_in_page", map[string]any{"query": query})["count"]); got != want {
+				t.Errorf("find_in_page %q = %v, want %v", query, got, want)
+			}
+		}
+	})
+	run("snapshot_shows_a_menu_that_just_opened", func(t *testing.T) {
+		f.call("mouse_click", map[string]any{"selector": "#opens"})
+		snap, _ := f.call("page_snapshot", nil)["snapshot"].(string)
+		if !strings.Contains(snap, `menuitem "Choice"`) {
+			t.Errorf("no menu:\n%s", snap)
+		}
+		if strings.Contains(snap, "InlineTextBox") {
+			t.Error("each text is listed twice")
 		}
 	})
 

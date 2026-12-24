@@ -18,6 +18,9 @@ import (
 	"github.com/bruno-gregorio/argentum/argentum/go/internal/session"
 )
 
+// queryAttributes are the attributes that dom_query returns, as a JavaScript array.
+const queryAttributes = `["name","type","role","placeholder","title","alt","href","src","for","disabled","aria-label","aria-checked","aria-expanded","aria-selected","aria-disabled","data-testid"]`
+
 func (s *Server) addTool(name, desc string, schema map[string]any, fn func(context.Context, *mcpSession, map[string]any) (ToolCallResult, error)) {
 	if s.toolMap == nil {
 		s.toolMap = make(map[string]toolEntry)
@@ -814,7 +817,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		}
 	})
 
-	s.addTool("dom_query", "List elements that match a CSS selector, in the page and its iframes, with their tag, id, text, and position. Text over 200 characters is cut, and marked with text_truncated.", map[string]any{
+	s.addTool("dom_query", "List elements that match a CSS selector, in the page and its iframes, with their tag, id, text, main attributes, position, and whether they are visible. The text of a form field is its value. Text over 200 characters is cut, and marked with text_truncated.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "selector": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer"}},
 		"required":   []string{"selector"},
@@ -832,15 +835,23 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		}
 		selJSON, _ := json.Marshal(argStr(args, "selector"))
 		expr := fmt.Sprintf(`JSON.stringify(Array.from(document.querySelectorAll(%s)).slice(0,%d).map(el => {
-			const text = el.innerText || el.value || '';
+			const text = (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) ? el.value : el.innerText) || '';
+			const attributes = {};
+			for (const name of %s) {
+				if (el.hasAttribute(name)) attributes[name] = el.getAttribute(name).slice(0, 200);
+			}
+			const box = el.getBoundingClientRect();
 			return {
 				tag: el.tagName.toLowerCase(),
 				id: el.id || '',
+				attributes,
+				visible: box.width > 0 && box.height > 0 && el.checkVisibility({visibilityProperty: true}),
+				checked: /^(checkbox|radio)$/.test(el.type) ? el.checked : undefined,
 				text: text.slice(0, 200),
 				text_truncated: text.length > 200 || undefined,
-				rect: el.getBoundingClientRect()
+				rect: box
 			};
-		}))`, string(selJSON), limit)
+		}))`, string(selJSON), limit, queryAttributes)
 		elements := []map[string]any{}
 		err = s.evalStringInFrames(ctx, tab, expr, func(f pageFrame, text []byte) bool {
 			var found []map[string]any
@@ -2034,7 +2045,7 @@ func (s *Server) registerMediaTools() {
 		return jsonResult(map[string]any{"tab_id": tab.ID, "width": w, "height": h}), nil
 	})
 
-	s.addTool("find_in_page", "Find text in the page and its iframes. Returns up to 20 matches per frame with the text around them.", map[string]any{
+	s.addTool("find_in_page", "Find text in the page and its iframes, also in text fields and their placeholders, but not in passwords. Returns up to 20 matches per frame with the text around them.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "query": map[string]any{"type": "string"}},
 		"required":   []string{"query"},
@@ -2050,14 +2061,20 @@ func (s *Server) registerMediaTools() {
 		}{Matches: []string{}}
 		err = s.evalStringInFrames(ctx, tab, fmt.Sprintf(`(() => {
 			const q = %s;
-			const text = (document.body && document.body.innerText) || '';
 			if (!q) return JSON.stringify({count: 0, matches: []});
+			const texts = [(document.body && document.body.innerText) || ''];
+			for (const el of document.querySelectorAll('input, textarea')) {
+				if (!/^(password|hidden|checkbox|radio|file)$/.test(el.type) && el.checkVisibility()) texts.push(el.value || el.placeholder || '');
+			}
 			const matches = [];
-			let idx = 0;
-			const lower = text.toLowerCase(), ql = q.toLowerCase();
-			while ((idx = lower.indexOf(ql, idx)) !== -1 && matches.length < 20) {
-				matches.push(text.slice(Math.max(0, idx-30), idx+q.length+30));
-				idx += ql.length;
+			const ql = q.toLowerCase();
+			for (const text of texts) {
+				const lower = text.toLowerCase();
+				let idx = 0;
+				while ((idx = lower.indexOf(ql, idx)) !== -1 && matches.length < 20) {
+					matches.push(text.slice(Math.max(0, idx-30), idx+q.length+30));
+					idx += ql.length;
+				}
 			}
 			return JSON.stringify({count: matches.length, matches});
 		})()`, string(qJSON)), func(_ pageFrame, text []byte) bool {

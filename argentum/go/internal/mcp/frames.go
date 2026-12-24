@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -333,9 +334,16 @@ func (s *Server) trueInAnyFrame(ctx context.Context, tab *session.Tab, expr stri
 // iframes.
 func (s *Server) findNode(ctx context.Context, tab *session.Tab, selector string) (nodeRef, error) {
 	sel, _ := json.Marshal(selector)
-	for _, f := range s.frames(ctx, tab) {
+	frames := s.frames(ctx, tab)
+	if len(frames) == 0 {
+		return nodeRef{}, errors.New("the page did not answer in time; try again")
+	}
+	for _, f := range frames {
 		world, err := s.frameWorld(ctx, f)
 		if err != nil {
+			if f.owner == "" {
+				return nodeRef{}, fmt.Errorf("cannot search the page: %w", err)
+			}
 			continue
 		}
 		var found struct {
@@ -344,9 +352,12 @@ func (s *Server) findNode(ctx context.Context, tab *session.Tab, selector string
 			} `json:"result"`
 			ExceptionDetails json.RawMessage `json:"exceptionDetails"`
 		}
-		if s.sendFrame(ctx, f.session, "Runtime.evaluate", map[string]any{
+		if err := s.sendFrame(ctx, f.session, "Runtime.evaluate", map[string]any{
 			"expression": fmt.Sprintf("document.querySelector(%s)", sel), "contextId": world,
-		}, &found) != nil {
+		}, &found); err != nil {
+			if f.owner == "" {
+				return nodeRef{}, fmt.Errorf("cannot search the page: %w", err)
+			}
 			continue
 		}
 		if len(found.ExceptionDetails) > 0 {
@@ -514,6 +525,13 @@ func (s *Server) leaveFrame(ctx context.Context, ownerSession, frameID string, p
 	c, b, w, h := box.Model.Content, box.Model.Border, box.Model.Width, box.Model.Height
 	if len(c) < 8 || len(b) < 8 || w <= 0 || h <= 0 {
 		return nil, errors.New("the iframe is not visible")
+	}
+	// Width and Height are rounded. Without a scale, the true size is the distance between the corners.
+	if side := math.Hypot(b[2]-b[0], b[3]-b[1]); math.Abs(side-w) <= 1 {
+		w = side
+	}
+	if side := math.Hypot(b[6]-b[0], b[7]-b[1]); math.Abs(side-h) <= 1 {
+		h = side
 	}
 	out := make([]float64, 0, len(points))
 	for i := 0; i+1 < len(points); i += 2 {
@@ -745,8 +763,8 @@ func (s *Server) snapshot(ctx context.Context, tab *session.Tab, boxes bool) ([]
 			if n.Name.Value != nil {
 				name = fmt.Sprint(n.Name.Value)
 			}
-			if (role == "" || role == "none" || role == "generic") && name == "" && !isFrame {
-				continue
+			if (role == "" || role == "none" || role == "generic") && name == "" && !isFrame || role == "InlineTextBox" {
+				continue // InlineTextBox repeats its StaticText, line by line.
 			}
 			state := ""
 			for _, p := range n.Properties {
