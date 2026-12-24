@@ -188,6 +188,43 @@ func TestMCP_PreviewPage(t *testing.T) {
 		}
 	})
 
+	sub("loading_waits_for_the_new_page", func(t *testing.T) {
+		var tab struct {
+			ID string `json:"tab_id"`
+		}
+		mustCallToolJSON(t, f.ctx, f.c, "tab_create", map[string]any{"url": f.server.URL + "/slow"}, &tab)
+		read := func() string {
+			var snap struct{ Snapshot string }
+			mustCallToolJSON(t, f.ctx, f.c, "page_snapshot", map[string]any{"tab_id": tab.ID}, &snap)
+			return snap.Snapshot
+		}
+		if got := read(); !strings.Contains(got, "slow text") {
+			t.Errorf("after tab_create: %s", got)
+		}
+		mustCallToolJSON(t, f.ctx, f.c, "navigate", map[string]any{"tab_id": tab.ID, "url": f.server.URL + "/popup"}, nil)
+		for _, step := range [][2]string{{"go_back", "slow text"}, {"go_forward", "popup page"}, {"go_back", "slow text"}} {
+			mustCallToolJSON(t, f.ctx, f.c, step[0], map[string]any{"tab_id": tab.ID}, nil)
+			if got := read(); !strings.Contains(got, step[1]) {
+				t.Errorf("after %s: %s", step[0], got)
+			}
+		}
+		for range 3 {
+			mustCallToolJSON(t, f.ctx, f.c, "reload", map[string]any{"tab_id": tab.ID}, nil)
+			mustCallToolJSON(t, f.ctx, f.c, "wait_for", map[string]any{"tab_id": tab.ID, "text": "slow text"}, nil)
+			var snap struct{ Snapshot string }
+			mustCallToolJSON(t, f.ctx, f.c, "page_snapshot", map[string]any{"tab_id": tab.ID}, &snap)
+			if !strings.Contains(snap.Snapshot, "slow text") {
+				t.Errorf("wait_for saw the old page; the new one is:\n%s", snap.Snapshot)
+			}
+		}
+		mustCallToolJSON(t, f.ctx, f.c, "tab_close", map[string]any{"tab_id": tab.ID}, nil)
+	})
+	sub("wait_for_rejects_an_unknown_tab", func(t *testing.T) {
+		res, err := f.c.CallTool(f.ctx, "wait_for", map[string]any{"tab_id": "tab-999", "duration_ms": 10})
+		if err == nil && !res.IsError {
+			t.Error("no error")
+		}
+	})
 	run("opened_tabs_are_listed", func(t *testing.T) {
 		type tabInfo struct {
 			ID    string `json:"tab_id"`

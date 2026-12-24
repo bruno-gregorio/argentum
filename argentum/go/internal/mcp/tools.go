@@ -461,7 +461,7 @@ func (s *Server) registerSessionAndTabTools() {
 		return jsonResult(map[string]any{"tabs": tabs}), nil
 	})
 
-	s.addTool("tab_create", "Open a page in a new tab and return its tab_id.", map[string]any{
+	s.addTool("tab_create", "Open a page in a new tab, wait up to 15 seconds until the document is parsed, and return its tab_id.", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"url": map[string]any{"type": "string"}, "session_key": map[string]any{"type": "string"}, "isolated": map[string]any{"type": "boolean"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
@@ -475,6 +475,9 @@ func (s *Server) registerSessionAndTabTools() {
 		}
 		tab, err := s.sessions.CreateTabWithIsolation(ctx, ms.AgentID, skey, argStr(args, "url"), isoPtr)
 		if err != nil {
+			return ToolCallResult{}, err
+		}
+		if err := s.waitParsed(ctx, tab, nil); err != nil {
 			return ToolCallResult{}, err
 		}
 		return jsonResult(tab), nil
@@ -590,20 +593,8 @@ func (s *Server) registerNavigationAndInspectionTools() {
 			}
 			s.sessions.UpdateTabMeta(t.ID, func(tb *session.Tab) { tb.URL = u })
 			if argStr(args, "wait_until") != "commit" {
-				deadline := time.Now().Add(15 * time.Second)
-				for time.Now().Before(deadline) {
-					r, err := s.evalIsolated(ctx, t, `document.readyState`)
-					if err == nil {
-						var state string
-						if json.Unmarshal(r, &state) == nil && (state == "interactive" || state == "complete") {
-							break
-						}
-					}
-					select {
-					case <-ctx.Done():
-						return ctx.Err()
-					case <-time.After(40 * time.Millisecond):
-					}
+				if err := s.waitParsed(ctx, t, nil); err != nil {
+					return err
 				}
 				if r, err := s.evalIsolated(ctx, t, `(performance.getEntriesByType("navigation")[0] || {}).responseStatus || 0`); err == nil {
 					_ = json.Unmarshal(r, &status)
@@ -628,63 +619,33 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		return jsonResult(out), nil
 	})
 
-	s.addTool("go_back", "Navigate backward in tab history.", map[string]any{
+	s.addTool("go_back", "Go back in the tab's history, and wait up to 15 seconds until that document is parsed.", map[string]any{
 		"type": "object", "properties": map[string]any{"tab_id": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tab, err := s.resolveTab(ctx, ms, args)
 		if err != nil {
 			return ToolCallResult{}, err
 		}
-		if s.browser != nil {
-			raw, err := s.browser.Send(ctx, tab.SessionID, "Page.getNavigationHistory", nil)
-			if err != nil {
-				return ToolCallResult{}, err
-			}
-			var h struct {
-				CurrentIndex int `json:"currentIndex"`
-				Entries      []struct {
-					ID int `json:"id"`
-				} `json:"entries"`
-			}
-			if json.Unmarshal(raw, &h) == nil && h.CurrentIndex > 0 {
-				_, err = s.browser.Send(ctx, tab.SessionID, "Page.navigateToHistoryEntry", map[string]any{"entryId": h.Entries[h.CurrentIndex-1].ID})
-				if err != nil {
-					return ToolCallResult{}, err
-				}
-			}
+		if err := s.moveInHistory(ctx, tab, -1); err != nil {
+			return ToolCallResult{}, err
 		}
 		return jsonResult(map[string]any{"tab_id": tab.ID, "ok": true}), nil
 	})
 
-	s.addTool("go_forward", "Navigate forward in tab history.", map[string]any{
+	s.addTool("go_forward", "Go forward in the tab's history, and wait up to 15 seconds until that document is parsed.", map[string]any{
 		"type": "object", "properties": map[string]any{"tab_id": map[string]any{"type": "string"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tab, err := s.resolveTab(ctx, ms, args)
 		if err != nil {
 			return ToolCallResult{}, err
 		}
-		if s.browser != nil {
-			raw, err := s.browser.Send(ctx, tab.SessionID, "Page.getNavigationHistory", nil)
-			if err != nil {
-				return ToolCallResult{}, err
-			}
-			var h struct {
-				CurrentIndex int `json:"currentIndex"`
-				Entries      []struct {
-					ID int `json:"id"`
-				} `json:"entries"`
-			}
-			if json.Unmarshal(raw, &h) == nil && h.CurrentIndex+1 < len(h.Entries) {
-				_, err = s.browser.Send(ctx, tab.SessionID, "Page.navigateToHistoryEntry", map[string]any{"entryId": h.Entries[h.CurrentIndex+1].ID})
-				if err != nil {
-					return ToolCallResult{}, err
-				}
-			}
+		if err := s.moveInHistory(ctx, tab, 1); err != nil {
+			return ToolCallResult{}, err
 		}
 		return jsonResult(map[string]any{"tab_id": tab.ID, "ok": true}), nil
 	})
 
-	s.addTool("reload", "Reload the current page.", map[string]any{
+	s.addTool("reload", "Reload the current page, and wait up to 15 seconds until the new document is parsed.", map[string]any{
 		"type": "object", "properties": map[string]any{"tab_id": map[string]any{"type": "string"}, "ignore_cache": map[string]any{"type": "boolean"}},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		tab, err := s.resolveTab(ctx, ms, args)
@@ -693,8 +654,12 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		}
 		if s.browser != nil {
 			ignoreCache, _ := argBool(args, "ignore_cache")
+			old := s.documentID(ctx, tab)
 			_, err = s.browser.Send(ctx, tab.SessionID, "Page.reload", map[string]any{"ignoreCache": ignoreCache})
 			if err != nil {
+				return ToolCallResult{}, err
+			}
+			if err := s.waitParsed(ctx, tab, func() bool { id := s.documentID(ctx, tab); return id != "" && id != old }); err != nil {
 				return ToolCallResult{}, err
 			}
 		}
@@ -712,6 +677,11 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		},
 	}, func(ctx context.Context, ms *mcpSession, args map[string]any) (ToolCallResult, error) {
 		if d, ok := argInt(args, "duration_ms"); ok && d > 0 && argStr(args, "text") == "" && argStr(args, "selector") == "" {
+			if argStr(args, "tab_id") != "" {
+				if _, err := s.resolveTab(ctx, ms, args); err != nil {
+					return ToolCallResult{}, err
+				}
+			}
 			select {
 			case <-ctx.Done():
 				return ToolCallResult{}, ctx.Err()
