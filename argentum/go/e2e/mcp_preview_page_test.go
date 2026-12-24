@@ -244,6 +244,44 @@ func TestMCP_PreviewPage(t *testing.T) {
 		}
 	})
 
+	red, blue := color.RGBA{255, 0, 0, 255}, color.RGBA{0, 0, 255, 255}
+	run("screenshots_agree_with_layout_when_scrolled", func(t *testing.T) {
+		f.eval(`document.scrollingElement.scrollTop = 46; 0`)
+		time.Sleep(150 * time.Millisecond)
+		clip := map[string]any{"x": 0, "y": 0, "width": 1000, "height": 700}
+		for name, args := range map[string]map[string]any{"viewport": {}, "clip": {"clip": clip}} {
+			if got := f.colorAt(args, 20, 20); !near(got, blue) {
+				t.Errorf("%s shows %v at the top, want the second bar", name, got)
+			}
+		}
+	})
+	run("element_screenshot_shows_the_element", func(t *testing.T) {
+		var meta struct {
+			Origin struct{ X, Y float64 } `json:"origin"`
+		}
+		mustCallToolJSON(t, f.ctx, f.c, "screenshot", map[string]any{"tab_id": f.tabID, "selector": "#red"}, &meta)
+		if got := f.colorAt(map[string]any{"selector": "#red"}, meta.Origin.X+50, meta.Origin.Y+5); !near(got, red) {
+			t.Errorf("top of the element is %v, want red", got)
+		}
+	})
+	run("screenshot_shows_the_last_click", func(t *testing.T) {
+		f.eval(`document.querySelector(".bar").onclick = e => { e.target.style.background = e.target.style.background ? "" : "#ff0000" }; 0`)
+		stale := 0
+		for i := range 12 {
+			f.call("mouse_click", map[string]any{"x": 700, "y": 20})
+			want := red
+			if i%2 == 1 {
+				want = color.RGBA{0, 170, 0, 255}
+			}
+			if !near(f.colorAt(map[string]any{}, 20, 20), want) {
+				stale++
+			}
+		}
+		if stale > 0 {
+			t.Errorf("%d of 12 screenshots were from before the click", stale)
+		}
+	})
+
 	run("rects_far_inside_a_frame_are_exact", func(t *testing.T) {
 		q, _ := json.Marshal(f.call("dom_query", map[string]any{"selector": "#last"}))
 		var out struct {

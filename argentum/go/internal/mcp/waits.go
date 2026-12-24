@@ -136,3 +136,26 @@ func (s *Server) waitScrollEnd(ctx context.Context, tab *session.Tab, node nodeR
 		last = quad
 	}
 }
+
+// awaitPaint waits until the page and its iframes have drawn what earlier calls changed. One that
+// draws nothing, such as an iframe outside the viewport, is not waited for long.
+func (s *Server) awaitPaint(ctx context.Context, tab *session.Tab) {
+	if s.browser == nil || s.dialogOpen(tab.ID) {
+		return
+	}
+	drawn := make(chan struct{})
+	seen := make(map[string]bool)
+	for _, f := range s.frames(ctx, tab) {
+		if seen[f.session] {
+			continue // Frames of one process draw together.
+		}
+		seen[f.session] = true
+		go func() {
+			s.awaitFrame(ctx, f)
+			drawn <- struct{}{}
+		}()
+	}
+	for range seen {
+		<-drawn
+	}
+}

@@ -86,9 +86,9 @@ var paramDocs = map[string]string{
 	"screenshot.format":             "webp (default), png, or jpeg.",
 	"screenshot.quality":            "1 to 100 for webp and jpeg. Defaults to 80.",
 	"screenshot.full_page":          "Capture the whole page instead of the visible part.",
-	"screenshot.element_ref":        "Capture only this element, by its ref.",
-	"screenshot.selector":           "Capture only this element, by CSS selector.",
-	"screenshot.clip":               "Capture only this area.",
+	"screenshot.element_ref":        "Capture only this element, by its ref. It is scrolled into view, and what does not fit in the viewport is left out.",
+	"screenshot.selector":           "Capture only this element, by CSS selector. It is scrolled into view, and what does not fit in the viewport is left out.",
+	"screenshot.clip":               "Capture only this area of the viewport: {x, y, width, height}, and optionally scale and coord_unit.",
 	"screenshot.optimize_for_speed": "Encode faster, into a larger image.",
 	"screenshot.return_mode":        "inline (default) returns the image, file saves it and returns file_path, both does both.",
 
@@ -213,7 +213,7 @@ var paramSchemas = map[string]map[string]any{
 		"y":          describedParam("number", "Top edge."),
 		"width":      describedParam("number", "Width."),
 		"height":     describedParam("number", "Height."),
-		"scale":      describedParam("number", "Scale of the image. Defaults to 1."),
+		"scale":      describedParam("number", "Scale of the image, on top of the device pixel ratio. Defaults to 1."),
 		"coord_unit": describedParam("string", coordUnits),
 	}},
 }

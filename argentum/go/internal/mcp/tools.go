@@ -881,7 +881,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		return jsonResult(map[string]any{"value": decoded}), nil
 	})
 
-	s.addTool("screenshot", "Capture the visible part of a tab, the full page, an element, or an area. A point x,y of the viewport is at ((x - origin.x) * scale_x, (y - origin.y) * scale_y) in the image.", map[string]any{
+	s.addTool("screenshot", "Capture the visible part of a tab, the full page, an element, or an area. A point x,y of the viewport is at ((x - origin.x) * scale_x, (y - origin.y) * scale_y) in the image. The open list of a <select> is not part of the page and does not show: choose with ArrowDown, ArrowUp, and Enter.", map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"tab_id":             map[string]any{"type": "string"},
@@ -922,6 +922,7 @@ func (s *Server) registerNavigationAndInspectionTools() {
 		maxH, _ := argInt(args, "max_height")
 		resolution := argStr(args, "resolution")
 
+		s.awaitPaint(ctx, tab)
 		vpW, vpH := s.tabViewport(ctx, tab)
 		if resolution != "" || maxW > 0 || maxH > 0 {
 			rw, rh, rerr := media.ResolutionDims(resolution, maxW, maxH, int(vpW), int(vpH))
@@ -985,10 +986,19 @@ func (s *Server) registerNavigationAndInspectionTools() {
 					clip = map[string]any{"x": 0, "y": 0, "width": w, "height": h}
 				}
 			case elRef != "" || sel != "":
-				box, _, err := s.resolveElementBox(ctx, tab, elRef, sel)
+				node, err := s.findElement(ctx, tab, elRef, sel)
 				if err != nil {
 					return ToolCallResult{}, err
 				}
+				if _, _, err := s.scrollIntoView(ctx, tab, node); err != nil {
+					return ToolCallResult{}, err
+				}
+				s.awaitPaint(ctx, tab)
+				box, err := s.nodeBox(ctx, tab, node)
+				if err != nil {
+					return ToolCallResult{}, err
+				}
+				box = box.within(vpW, vpH) // The rest is not drawn.
 				areaX, areaY, areaW, areaH = box.X, box.Y, max(1.0, box.Width), max(1.0, box.Height)
 				clip = map[string]any{"x": areaX, "y": areaY, "width": areaW, "height": areaH}
 			case hasClipMap:
@@ -1008,6 +1018,12 @@ func (s *Server) registerNavigationAndInspectionTools() {
 				}
 				areaX, areaY, areaW, areaH = cx, cy, cw, ch
 				clip = map[string]any{"x": cx, "y": cy, "width": cw, "height": ch}
+			}
+
+			if clip != nil && !fullPage { // Chromium counts from the top of the document.
+				if _, _, sx, sy, err := layout(); err == nil {
+					clip["x"], clip["y"] = areaX+sx, areaY+sy
+				}
 			}
 
 			capture := func(scale float64) error {
