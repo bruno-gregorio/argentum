@@ -54,7 +54,7 @@ func main() {
 		}
 		ctx, stop := notifyShutdownContext()
 		defer stop()
-		if err := mcp.RunStdioProxy(ctx, os.Stdin, os.Stdout, mcpURL, spec.Options.MCPAgentID, spec.Options.MCPSessionKey); err != nil {
+		if err := mcp.RunStdioProxy(ctx, os.Stdin, os.Stdout, mcpURL, spec.Options.MCPAgentID, spec.Options.MCPSessionKey, func() string { return runningMCPURL(ctx, spec.Options) }); err != nil {
 			fmt.Fprintf(os.Stderr, "argentum: mcp stdio proxy: %v\n", err)
 			os.Exit(1)
 		}
@@ -68,6 +68,16 @@ func main() {
 
 	code := runWithMCPSidecar(spec)
 	os.Exit(code)
+}
+
+// runningMCPURL returns the MCP URL of the instance that now runs on the browser data folder, or "".
+func runningMCPURL(ctx context.Context, opts LauncherOptions) string {
+	info, err := mcp.ReadDiscoveryFile(resolveDiscoveryDir(opts))
+	if err != nil || info.Port <= 0 || opts.HasMCPPort && info.Port != opts.MCPPort ||
+		mcp.ProbeMCPPort(ctx, info.Port) != mcp.PortLiveArgentum {
+		return ""
+	}
+	return info.MCPURL
 }
 
 func resolveDiscoveryDir(opts LauncherOptions) string {

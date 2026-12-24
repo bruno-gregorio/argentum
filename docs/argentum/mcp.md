@@ -20,7 +20,7 @@ Parsed in [`argentum/go/cmd/argentum/launcher.go`](../../argentum/go/cmd/argentu
 - `--new-instance`: Starts a separate Argentum instance even when port `P` is already in use, scanning consecutive ports `P..P+N-1` up to `--mcp-max-ports`.
 - `--mcp-max-ports=<N>` (default `9`, scanning `P..P+N-1`): Maximum candidate ports tested with `--new-instance` or `--mcp-port=0` before giving up cleanly (logging to stderr without terminating the browser).
 - `--disable-mcp`: Execs Chromium directly with no MCP sidecar.
-- `--mcp-stdio`: Runs a transparent JSON-RPC stdio-to-HTTP proxy targeting an existing Argentum instance on `--mcp-port` (auto-starting the background instance first if none is running on that port); accepts `--mcp-agent-id` and `--mcp-session-key`.
+- `--mcp-stdio`: Runs a transparent JSON-RPC stdio-to-HTTP proxy targeting an existing Argentum instance on `--mcp-port` (auto-starting the background instance first if none is running on that port); accepts `--mcp-agent-id` and `--mcp-session-key`. After the browser is restarted, the next request goes to the instance that then runs on the same browser data folder, also on another port unless `--mcp-port` was given. It does not start one. Tabs of the old instance are gone.
 - `--mcp-allow-upload-dir=<dir>`, `--mcp-download-dir=<dir>`: Restricts file chooser / drag-and-drop uploads and configures per-context downloads.
 - `--mcp-dom-on-disk`: Writes `dom_mirror` files to the user data folder instead of RAM on Linux. Other systems always use the user data folder.
 - `--mcp-isolated`: Forces every agent (including the first) into its own isolated `BrowserContext` while still sharing the instance's main browser window.

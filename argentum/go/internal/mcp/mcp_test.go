@@ -112,7 +112,7 @@ func TestServerHTTPAndStdioProxyAllToolsExposed(t *testing.T) {
 	proxyCtx, proxyCancel := context.WithCancel(ctx)
 	defer proxyCancel()
 	go func() {
-		_ = RunStdioProxy(proxyCtx, prIn, pwOut, ts.URL+"/mcp", "agent-stdio", "task-2")
+		_ = RunStdioProxy(proxyCtx, prIn, pwOut, ts.URL+"/mcp", "agent-stdio", "task-2", nil)
 	}()
 
 	_, _ = pwIn.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` + "\n"))
