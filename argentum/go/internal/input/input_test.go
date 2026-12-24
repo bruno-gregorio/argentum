@@ -267,3 +267,53 @@ func TestKeyPressModifiers(t *testing.T) {
 		t.Errorf("Ctrl from a finished key press leaked into the mouse: modifiers=%v", mods)
 	}
 }
+
+func TestTapsHeldKeysAndTyping(t *testing.T) {
+	tab := TabRef{TabID: "t", CDPSessionID: "s"}
+	ctx := context.Background()
+	run := func(steps ...SequenceStep) (time.Duration, int) {
+		t.Helper()
+		disp := &mockDispatcher{}
+		start := time.Now()
+		if err := NewEngine(disp).ExecuteSequence(ctx, tab, steps, 800, 600); err != nil {
+			t.Fatal(err)
+		}
+		took, repeats := time.Since(start), 0
+		disp.mu.Lock()
+		defer disp.mu.Unlock()
+		for _, c := range disp.calls {
+			if c.Params["autoRepeat"] == true {
+				repeats++
+			}
+		}
+		return took, repeats
+	}
+	ms := func(n int) *int { return &n }
+
+	if took, _ := run(SequenceStep{Type: "key_press", Key: "a"}); took < tapTime {
+		t.Errorf("a tap took %v", took)
+	}
+	var text []SequenceStep
+	for range 40 {
+		text = append(text, SequenceStep{Type: "key_press", Key: "a"})
+	}
+	if took, _ := run(text...); took > 10*tapTime {
+		t.Errorf("typing 40 characters took %v", took)
+	}
+	if took, _ := run(SequenceStep{Type: "mouse_click", AtMs: ms(0)}, SequenceStep{Type: "wait", AtMs: ms(5)}); took > tapTime {
+		t.Errorf("a tap made the next step late: %v", took)
+	}
+	hold := []SequenceStep{{Type: "key_down", Key: "d"}, {Type: "wait", DurationMs: 700}, {Type: "key_up", Key: "d"}}
+	if _, n := run(hold...); n < 3 || n > 7 {
+		t.Errorf("held for 700 ms with %d repeats", n)
+	}
+	hold[0].RepeatMs = ms(0)
+	if _, n := run(hold...); n != 0 {
+		t.Errorf("repeat_ms 0 gave %d repeats", n)
+	}
+	hold[0] = SequenceStep{Type: "key_down", Key: "Shift"}
+	hold[2].Key = "Shift"
+	if _, n := run(hold...); n != 0 {
+		t.Errorf("Shift repeated %d times", n)
+	}
+}

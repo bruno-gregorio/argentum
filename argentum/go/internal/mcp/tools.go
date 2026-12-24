@@ -1194,7 +1194,10 @@ func (s *Server) registerInputTools() {
 		if err != nil {
 			return ToolCallResult{}, err
 		}
-		repMs, _ := argInt(args, "repeat_ms")
+		repMs, ok := argInt(args, "repeat_ms")
+		if !ok {
+			repMs = input.KeyboardRepeat
+		}
 		err = s.sessions.WithTabLock(tab.ID, ms.AgentID, ms.IsAdmin, func(t *session.Tab) error {
 			return s.input.KeyDown(ctx, input.TabRef{TabID: t.ID, TargetID: t.TargetID, CDPSessionID: t.SessionID}, argStr(args, "key"), argStrSlice(args, "modifiers"), repMs)
 		})

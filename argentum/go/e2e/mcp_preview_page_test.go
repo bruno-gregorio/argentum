@@ -1,0 +1,191 @@
+package e2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+// previewOuter shows an app in an iframe of another site, like the preview page of a review tool. Its
+// two bars leave the page 46 px taller than the window, which only a script can scroll.
+const previewOuter = `<!doctype html><title>outer</title><style>
+html{height:100%%} body{margin:0;height:100%%;overflow:hidden}
+.bar{height:46px;background:#00aa00}
+main{height:calc(100vh - 46px);overflow:auto;background:#ddd}
+iframe{display:block;width:390px;height:843.5px;border:0;margin:12px auto}
+</style><div class="bar" id="b"></div><div class="bar" style="background:#0000ff"></div>
+<main><iframe id="app" src="%s/app"></iframe></main>`
+
+const previewApp = `<!doctype html><title>app</title><style>
+body{margin:0;font:16px sans-serif} .gap{height:3000px} #panel{height:200px;overflow:auto;border:1px solid}
+#red{width:100px;height:60px;background:#ff0000} button{touch-action:none}
+@keyframes slide{from{transform:translateY(300px)}to{transform:none}}
+#covered{position:relative;width:200px;height:40px} #cover{position:absolute;inset:0;background:#ccc}
+</style>
+<button id="pad">pad</button><canvas id="game" width="50" height="20"></canvas>
+<a id="popup" href="/popup" target="_blank">popup</a>
+<a id="wrapped" href="#" style="display:block;width:120px"><span id="inline" style="cursor:pointer">a link that wraps over some lines</span></a>
+<input id="field" placeholder="Type a new task"><textarea id="area">first</textarea><input id="secret" type="password" value="hunter2">
+<button id="opens">opens</button><button id="hidden" style="display:none">hidden</button>
+<div id="flat" role="option" style="height:0;overflow:hidden">flat</div>
+<div id="covered"><button id="under" style="width:200px;height:40px">under</button><div id="cover"></div></div>
+<div id="panel"><div class="gap"></div><button id="deep">deep</button><div class="gap"></div></div>
+<div class="gap"></div><button id="far">far</button><div id="red"></div><div class="gap"></div><button id="last">last</button>
+<script>
+window.log = []; const note = s => log.push(s);
+for (const b of document.querySelectorAll("button")) b.addEventListener("click", () => note("click " + b.id));
+inline.onclick = e => { e.preventDefault(); note("click inline"); };
+for (const t of ["pointerdown","pointerup"]) pad.addEventListener(t, e => note(t + " " + e.pointerType));
+const held = {}, frames = {};
+addEventListener("keydown", e => { held[e.key] = true; if (e.repeat) frames.repeat = (frames.repeat||0)+1; });
+addEventListener("keyup", e => { held[e.key] = false; });
+pad.addEventListener("pointerdown", () => held.pad = true); pad.addEventListener("pointerup", () => held.pad = false);
+(function tick() { for (const k in held) if (held[k]) frames[k] = (frames[k]||0)+1; requestAnimationFrame(tick); })();
+opens.onclick = () => { const d = document.createElement("div"); d.id = "menu"; d.style.cssText = "animation:slide .4s ease-out;position:absolute;top:300px;left:20px";
+  d.innerHTML = '<div id="choice" role="menuitem" style="width:150px;height:30px">Choice</div>'; d.onclick = () => note("click choice"); document.body.append(d); };
+</script>`
+
+type previewFixture struct {
+	*promptsFixture
+	server *httptest.Server
+}
+
+func openPreview(t *testing.T) previewFixture {
+	t.Helper()
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch r.URL.Path {
+		case "/app":
+			_, _ = io.WriteString(w, previewApp)
+		case "/popup":
+			_, _ = io.WriteString(w, `<title>popup</title><p>popup page</p><button onclick="window.close()" id="close">close</button>`)
+		case "/slow": // Its text comes late, so that a reload is easy to catch halfway.
+			_, _ = io.WriteString(w, `<title>slow</title>`)
+			w.(http.Flusher).Flush()
+			time.Sleep(700 * time.Millisecond)
+			_, _ = io.WriteString(w, `<p>slow text</p>`)
+		default:
+			_, _ = fmt.Fprintf(w, previewOuter, strings.Replace(server.URL, "127.0.0.1", "localhost", 1))
+		}
+	}))
+	t.Cleanup(server.Close)
+	inst := launchArgentumWithMCP(t, mcpLaunchConfig{WaitForMCP: true, Headless: true, ExtraArgs: []string{
+		"--argentum-os=macos", "--screen-info={2880x1800 devicePixelRatio=2 workAreaBottom=50}"}})
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	t.Cleanup(cancel)
+	f := previewFixture{openTab(t, ctx, inst, "agent-preview", server.URL), server}
+	f.call("wait_for", map[string]any{"selector": "#last"})
+	return f
+}
+
+// inApp evaluates an expression in the app's own world.
+func (f previewFixture) inApp(expr string) any {
+	f.t.Helper()
+	return f.call("eval_js", map[string]any{"frame": "#app", "world": "page", "expression": expr})["value"]
+}
+
+func (f previewFixture) fails(tool string, args map[string]any) string {
+	f.t.Helper()
+	args["tab_id"] = f.tabID
+	res, err := f.c.CallTool(f.ctx, tool, args)
+	if err != nil {
+		return err.Error()
+	}
+	if res.IsError && len(res.Content) > 0 {
+		return res.Content[0].Text
+	}
+	return ""
+}
+
+// colorAt takes a screenshot and returns the color it shows at a point of the viewport.
+func (f previewFixture) colorAt(args map[string]any, x, y float64) color.RGBA {
+	f.t.Helper()
+	args["tab_id"], args["format"] = f.tabID, "png"
+	var meta struct {
+		Origin struct{ X, Y float64 } `json:"origin"`
+		ScaleX float64                `json:"scale_x"`
+		ScaleY float64                `json:"scale_y"`
+	}
+	res := mustCallToolJSON(f.t, f.ctx, f.c, "screenshot", args, &meta)
+	data, err := base64.StdEncoding.DecodeString(res.Content[1].Data)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	p := image.Pt(int((x-meta.Origin.X)*meta.ScaleX), int((y-meta.Origin.Y)*meta.ScaleY))
+	r, g, b, _ := img.At(p.X, p.Y).RGBA()
+	return color.RGBA{uint8(r >> 8), uint8(g >> 8), uint8(b >> 8), 255}
+}
+
+func near(a, b color.RGBA) bool {
+	d := func(x, y uint8) bool { return abs(float64(x)-float64(y)) < 24 }
+	return d(a.R, b.R) && d(a.G, b.G) && d(a.B, b.B)
+}
+
+func (f previewFixture) logged(want string) bool {
+	out, _ := json.Marshal(f.inApp("log"))
+	return strings.Contains(string(out), `"`+want+`"`)
+}
+
+func TestMCP_PreviewPage(t *testing.T) {
+	f := openPreview(t)
+	num := func(v any) float64 { n, _ := v.(float64); return n }
+	reset := func() {
+		f.inApp(`log.length = 0; for (const k in frames) delete frames[k]; scrollTo(0,0); panel.scrollTop = 0; document.getElementById("menu")?.remove(); 0`)
+		f.eval(`document.scrollingElement.scrollTop = 0; document.querySelector("main").scrollTop = 0; 0`)
+		time.Sleep(150 * time.Millisecond)
+	}
+	sub := func(name string, fn func(t *testing.T)) {
+		t.Run(name, func(t *testing.T) {
+			defer func(old *testing.T) { f.t = old }(f.t)
+			f.t = t
+			fn(t)
+		})
+	}
+	run := func(name string, fn func(t *testing.T)) {
+		sub(name, func(t *testing.T) { reset(); fn(t) })
+	}
+
+	run("pointer_events_reach_the_app", func(t *testing.T) {
+		f.call("mouse_click", map[string]any{"selector": "#pad"})
+		f.call("touch_tap", map[string]any{"selector": "#pad"})
+		for _, want := range []string{"pointerdown mouse", "pointerup mouse", "pointerdown touch", "pointerup touch"} {
+			if !f.logged(want) {
+				t.Errorf("no %s: %v", want, f.inApp("log"))
+			}
+		}
+	})
+	run("taps_last_at_least_one_frame", func(t *testing.T) {
+		for range 5 {
+			f.call("key_press", map[string]any{"key": "j"})
+			f.call("mouse_click", map[string]any{"selector": "#pad"})
+			f.call("touch_tap", map[string]any{"selector": "#pad"})
+		}
+		if j, pad := num(f.inApp("frames.j||0")), num(f.inApp("frames.pad||0")); j < 5 || pad < 10 {
+			t.Errorf("a loop that reads the state each frame saw key j in %v frames of 5 taps, the pad in %v of 10", j, pad)
+		}
+	})
+	run("held_key_repeats_like_a_keyboard", func(t *testing.T) {
+		f.call("input_sequence", map[string]any{"steps": []map[string]any{
+			{"type": "key_down", "key": "d"}, {"type": "wait", "duration_ms": 900}, {"type": "key_up", "key": "d"}}})
+		if d, r := num(f.inApp("frames.d||0")), num(f.inApp("frames.repeat||0")); d < 40 || r < 5 {
+			t.Errorf("held for %v frames with %v repeats", d, r)
+		}
+	})
+
+}

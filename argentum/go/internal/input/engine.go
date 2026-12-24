@@ -60,6 +60,18 @@ func normalizeButton(button string) string {
 	}
 }
 
+const (
+	// tapTime is how long a tap lasts by default. A page that reads which keys and buttons are down
+	// once per frame would miss a shorter one.
+	tapTime = 25 * time.Millisecond
+
+	// KeyboardRepeat makes a held key repeat like one on a keyboard: after a pause, then steadily.
+	KeyboardRepeat = -1
+
+	keyboardRepeatDelay    = 500 * time.Millisecond
+	keyboardRepeatInterval = 33 * time.Millisecond
+)
+
 // ResolveCoords converts coordinates expressed in "px" (default) or "percent" (0..100) into CSS viewport pixels.
 func ResolveCoords(x, y float64, unit string, viewportW, viewportH float64) (float64, float64, error) {
 	switch strings.ToLower(strings.TrimSpace(unit)) {
@@ -140,7 +152,8 @@ func (e *Engine) HeldKeys(tabID string) []string {
 	return out
 }
 
-// KeyDown presses and holds key (optionally starting an autoRepeat cadence if repeatMs > 0).
+// KeyDown presses and holds key. It repeats every repeatMs, or like on a keyboard with KeyboardRepeat,
+// or not at all with 0.
 func (e *Engine) KeyDown(ctx context.Context, tab TabRef, key string, modifiers []string, repeatMs int) error {
 	spec, err := ResolveKey(key)
 	if err != nil {
@@ -163,20 +176,25 @@ func (e *Engine) KeyDown(ctx context.Context, tab TabRef, key string, modifiers 
 		return err
 	}
 
-	if repeatMs > 0 {
+	first, interval := time.Duration(repeatMs)*time.Millisecond, time.Duration(repeatMs)*time.Millisecond
+	if repeatMs == KeyboardRepeat && spec.ModifierBit == 0 {
+		first, interval = keyboardRepeatDelay, keyboardRepeatInterval
+	}
+	if interval > 0 {
 		repCtx, cancel := context.WithCancel(context.Background())
 		st.mu.Lock()
 		st.repeatCancel[spec.id()] = cancel
 		st.mu.Unlock()
 
 		go func() {
-			ticker := time.NewTicker(time.Duration(repeatMs) * time.Millisecond)
+			ticker := time.NewTicker(first)
 			defer ticker.Stop()
 			for {
 				select {
 				case <-repCtx.Done():
 					return
 				case <-ticker.C:
+					ticker.Reset(interval)
 					st.mu.Lock()
 					_, stillHeld := st.heldKeys[spec.id()]
 					curMods := st.currentModifiers()
@@ -218,21 +236,25 @@ func (e *Engine) KeyUp(ctx context.Context, tab TabRef, key string) error {
 	return e.dispatchKeyEvent(ctx, tab.CDPSessionID, "keyUp", spec, mods, false)
 }
 
-// KeyPress presses key, optionally holds for holdMs (emitting autoRepeat every repeatMs if > 0), and releases.
+// KeyPress presses key, holds it for holdMs (emitting autoRepeat every repeatMs, or 50 ms), and releases it.
+// Without holdMs, it is a tap.
 func (e *Engine) KeyPress(ctx context.Context, tab TabRef, key string, modifiers []string, holdMs, repeatMs int) error {
-	if holdMs > 0 && repeatMs <= 0 {
+	return e.keyPress(ctx, tab, key, modifiers, holdMs, repeatMs, tapTime)
+}
+
+func (e *Engine) keyPress(ctx context.Context, tab TabRef, key string, modifiers []string, holdMs, repeatMs int, tap time.Duration) error {
+	hold := time.Duration(holdMs) * time.Millisecond
+	if holdMs <= 0 {
+		hold, repeatMs = tap, 0
+	} else if repeatMs <= 0 {
 		repeatMs = 50
 	}
 	if err := e.KeyDown(ctx, tab, key, modifiers, repeatMs); err != nil {
 		return err
 	}
-	if holdMs > 0 {
-		select {
-		case <-ctx.Done():
-			_ = e.KeyUp(context.Background(), tab, key)
-			return ctx.Err()
-		case <-time.After(time.Duration(holdMs) * time.Millisecond):
-		}
+	if err := sleepCtx(ctx, hold); err != nil {
+		_ = e.KeyUp(context.Background(), tab, key)
+		return err
 	}
 	return e.KeyUp(ctx, tab, key)
 }
@@ -406,8 +428,16 @@ func (e *Engine) MouseUp(ctx context.Context, tab TabRef, button string, hasXY b
 	return e.dispatchMouseEvent(ctx, tab.CDPSessionID, "mouseReleased", curX, curY, btn, btnMask, clickCount, mods)
 }
 
-// MouseClick performs move -> press -> optional hold -> release.
+// MouseClick performs move -> press -> hold -> release. Without holdMs, it is a tap.
 func (e *Engine) MouseClick(ctx context.Context, tab TabRef, x, y float64, button string, clickCount, holdMs int) error {
+	return e.mouseClick(ctx, tab, x, y, button, clickCount, holdMs, tapTime)
+}
+
+func (e *Engine) mouseClick(ctx context.Context, tab TabRef, x, y float64, button string, clickCount, holdMs int, tap time.Duration) error {
+	hold := time.Duration(holdMs) * time.Millisecond
+	if holdMs <= 0 {
+		hold = tap
+	}
 	if clickCount <= 0 {
 		clickCount = 1
 	}
@@ -418,11 +448,10 @@ func (e *Engine) MouseClick(ctx context.Context, tab TabRef, x, y float64, butto
 		if err := e.MouseDown(ctx, tab, button, false, 0, 0, i); err != nil {
 			return err
 		}
-		if holdMs > 0 && i == clickCount {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(time.Duration(holdMs) * time.Millisecond):
+		if i == clickCount {
+			if err := sleepCtx(ctx, hold); err != nil {
+				_ = e.MouseUp(context.Background(), tab, button, false, 0, 0, i)
+				return err
 			}
 		}
 		if err := e.MouseUp(ctx, tab, button, false, 0, 0, i); err != nil {
@@ -879,6 +908,9 @@ func (e *Engine) TouchTap(ctx context.Context, tab TabRef, x, y float64) error {
 	}); err != nil {
 		return err
 	}
+	if sleepCtx(ctx, tapTime) != nil {
+		ctx = context.WithoutCancel(ctx) // Lift the finger anyway.
+	}
 	_, err := e.disp.SendCDP(ctx, tab.CDPSessionID, "Input.dispatchTouchEvent", map[string]any{
 		"type":        "touchEnd",
 		"touchPoints": []map[string]any{},
@@ -983,7 +1015,7 @@ type SequenceStep struct {
 	Key        string   `json:"key,omitempty"`
 	Modifiers  []string `json:"modifiers,omitempty"`
 	HoldMs     int      `json:"hold_ms,omitempty"`
-	RepeatMs   int      `json:"repeat_ms,omitempty"`
+	RepeatMs   *int     `json:"repeat_ms,omitempty"`
 	X          float64  `json:"x,omitempty"`
 	Y          float64  `json:"y,omitempty"`
 	StartX     float64  `json:"start_x,omitempty"`
@@ -1011,6 +1043,12 @@ type SequenceStep struct {
 func (e *Engine) ExecuteSequence(ctx context.Context, tab TabRef, steps []SequenceStep, viewportW, viewportH float64) error {
 	start := time.Now()
 	for i, step := range steps {
+		repeatMs := 0
+		if step.RepeatMs != nil {
+			repeatMs = *step.RepeatMs
+		} else if strings.EqualFold(strings.TrimSpace(step.Type), "key_down") {
+			repeatMs = KeyboardRepeat
+		}
 		if step.AtMs != nil {
 			target := start.Add(time.Duration(*step.AtMs) * time.Millisecond)
 			if wait := time.Until(target); wait > 0 {
@@ -1020,6 +1058,16 @@ func (e *Engine) ExecuteSequence(ctx context.Context, tab TabRef, steps []Sequen
 					return ctx.Err()
 				case <-time.After(wait):
 				}
+			}
+		}
+
+		// Taps make neither typing slow nor a step with a time of its own late.
+		tap := tapTime
+		if i+1 < len(steps) {
+			if next := steps[i+1]; next.AtMs != nil {
+				tap = min(tap, max(0, time.Until(start.Add(time.Duration(*next.AtMs)*time.Millisecond))))
+			} else if strings.EqualFold(strings.TrimSpace(next.Type), "key_press") {
+				tap = 0
 			}
 		}
 
@@ -1035,11 +1083,11 @@ func (e *Engine) ExecuteSequence(ctx context.Context, tab TabRef, steps []Sequen
 				}
 			}
 		case "key_down":
-			err = e.KeyDown(ctx, tab, step.Key, step.Modifiers, step.RepeatMs)
+			err = e.KeyDown(ctx, tab, step.Key, step.Modifiers, repeatMs)
 		case "key_up":
 			err = e.KeyUp(ctx, tab, step.Key)
 		case "key_press":
-			err = e.KeyPress(ctx, tab, step.Key, step.Modifiers, step.HoldMs, step.RepeatMs)
+			err = e.keyPress(ctx, tab, step.Key, step.Modifiers, step.HoldMs, repeatMs, tap)
 		case "mouse_move":
 			x, y, rerr := ResolveCoords(step.X, step.Y, step.CoordUnit, viewportW, viewportH)
 			if rerr != nil {
@@ -1076,7 +1124,7 @@ func (e *Engine) ExecuteSequence(ctx context.Context, tab TabRef, steps []Sequen
 			if rerr != nil {
 				err = rerr
 			} else {
-				err = e.MouseClick(ctx, tab, x, y, step.Button, step.ClickCount, step.HoldMs)
+				err = e.mouseClick(ctx, tab, x, y, step.Button, step.ClickCount, step.HoldMs, tap)
 			}
 		case "mouse_wheel", "wheel":
 			x, y, rerr := ResolveCoords(step.X, step.Y, step.CoordUnit, viewportW, viewportH)
