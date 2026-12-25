@@ -16,6 +16,12 @@ import (
 	"time"
 )
 
+type cdpTransport interface {
+	WriteText(payload []byte) error
+	ReadMessage() ([]byte, error)
+	Close() error
+}
+
 var devToolsURLRe = regexp.MustCompile(`DevTools listening on (ws://\S+)`)
 
 // LaunchOptions configures launching an Argentum/Chromium instance for CDP control.
@@ -32,17 +38,24 @@ type LaunchOptions struct {
 type Browser struct {
 	cmd         *exec.Cmd
 	userDataDir string
-	ws          *wsConn
+	conn        cdpTransport
 	nextID      atomic.Int64
 
 	pendingMu sync.Mutex
 	pending   map[int64]chan cdpResponse
+
+	eventMu       sync.RWMutex
+	nextEventID   int64
+	eventHandlers map[int64]EventHandler
 
 	doneCh   chan struct{}
 	closeErr error
 	closeMu  sync.Mutex
 	closed   bool
 }
+
+// EventHandler receives CDP events emitted asynchronously by the browser.
+type EventHandler func(method, sessionID string, params json.RawMessage)
 
 // Page represents an attached target session within Browser.
 type Page struct {
@@ -63,6 +76,7 @@ type cdpResponse struct {
 	Result    json.RawMessage `json:"result,omitempty"`
 	Error     *cdpError       `json:"error,omitempty"`
 	Method    string          `json:"method,omitempty"`
+	Params    json.RawMessage `json:"params,omitempty"`
 	SessionID string          `json:"sessionId,omitempty"`
 }
 
@@ -188,20 +202,69 @@ func Launch(ctx context.Context, opts LaunchOptions) (*Browser, error) {
 	}
 
 	b := &Browser{
-		cmd:         cmd,
-		userDataDir: userDataDir,
-		ws:          ws,
-		pending:     make(map[int64]chan cdpResponse),
-		doneCh:      make(chan struct{}),
+		cmd:           cmd,
+		userDataDir:   userDataDir,
+		conn:          ws,
+		pending:       make(map[int64]chan cdpResponse),
+		eventHandlers: make(map[int64]EventHandler),
+		doneCh:        make(chan struct{}),
 	}
 	go b.readLoop()
 	return b, nil
 }
 
+// AddEventHandler registers an asynchronous CDP event listener and returns an unsubscribe function.
+func (b *Browser) AddEventHandler(fn EventHandler) func() {
+	if fn == nil {
+		return func() {}
+	}
+	b.eventMu.Lock()
+	b.nextEventID++
+	id := b.nextEventID
+	if b.eventHandlers == nil {
+		b.eventHandlers = make(map[int64]EventHandler)
+	}
+	b.eventHandlers[id] = fn
+	b.eventMu.Unlock()
+
+	return func() {
+		b.eventMu.Lock()
+		delete(b.eventHandlers, id)
+		b.eventMu.Unlock()
+	}
+}
+
+// Done returns a channel closed when the browser CDP transport terminates.
+func (b *Browser) Done() <-chan struct{} {
+	return b.doneCh
+}
+
+// UserDataDir returns the profile directory associated with this browser, if any.
+func (b *Browser) UserDataDir() string {
+	return b.userDataDir
+}
+
+func (b *Browser) dispatchEvent(method, sessionID string, params json.RawMessage) {
+	b.eventMu.RLock()
+	if len(b.eventHandlers) == 0 {
+		b.eventMu.RUnlock()
+		return
+	}
+	handlers := make([]EventHandler, 0, len(b.eventHandlers))
+	for _, h := range b.eventHandlers {
+		handlers = append(handlers, h)
+	}
+	b.eventMu.RUnlock()
+
+	for _, h := range handlers {
+		h(method, sessionID, params)
+	}
+}
+
 func (b *Browser) readLoop() {
 	defer close(b.doneCh)
 	for {
-		msg, err := b.ws.ReadMessage()
+		msg, err := b.conn.ReadMessage()
 		if err != nil {
 			b.failAllPending(err)
 			return
@@ -211,6 +274,9 @@ func (b *Browser) readLoop() {
 			continue
 		}
 		if resp.ID == 0 {
+			if resp.Method != "" {
+				b.dispatchEvent(resp.Method, resp.SessionID, resp.Params)
+			}
 			continue
 		}
 		b.pendingMu.Lock()
@@ -251,24 +317,33 @@ func (b *Browser) Close() error {
 	b.closed = true
 	b.closeMu.Unlock()
 
-	_, _ = b.Send(context.Background(), "", "Browser.close", nil)
-	_ = b.ws.Close()
-
-	doneWait := make(chan error, 1)
-	go func() {
-		doneWait <- b.cmd.Wait()
-	}()
-
-	select {
-	case <-doneWait:
-	case <-time.After(3 * time.Second):
-		if b.cmd.Process != nil {
-			_ = b.cmd.Process.Kill()
-		}
-		<-doneWait
+	closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_, _ = b.Send(closeCtx, "", "Browser.close", nil)
+	cancel()
+	if b.conn != nil {
+		_ = b.conn.Close()
 	}
 
-	err := os.RemoveAll(b.userDataDir)
+	if b.cmd != nil {
+		doneWait := make(chan error, 1)
+		go func() {
+			doneWait <- b.cmd.Wait()
+		}()
+
+		select {
+		case <-doneWait:
+		case <-time.After(3 * time.Second):
+			if b.cmd.Process != nil {
+				_ = b.cmd.Process.Kill()
+			}
+			<-doneWait
+		}
+	}
+
+	var err error
+	if b.userDataDir != "" {
+		err = os.RemoveAll(b.userDataDir)
+	}
 	b.closeMu.Lock()
 	b.closeErr = err
 	b.closeMu.Unlock()
@@ -298,7 +373,7 @@ func (b *Browser) Send(ctx context.Context, sessionID, method string, params any
 		return nil, err
 	}
 
-	if err := b.ws.WriteText(payload); err != nil {
+	if err := b.conn.WriteText(payload); err != nil {
 		b.pendingMu.Lock()
 		delete(b.pending, id)
 		b.pendingMu.Unlock()
@@ -551,4 +626,3 @@ func (p *Page) WaitForDetectionResult(ctx context.Context, timeout time.Duration
 		}
 	}
 }
-
