@@ -1,0 +1,97 @@
+--- a/chrome/browser/performance_manager/BUILD.gn
++++ b/chrome/browser/performance_manager/BUILD.gn
+@@ -176,6 +176,7 @@
+     "//chrome/browser/ui/browser_window",
+     "//chrome/common:buildflags",
+     "//chrome/common:chrome_features",
++    "//components/argentum/foreground_switches",
+     "//components/favicon/content",
+     "//components/guest_view/browser",
+     "//components/guest_view/buildflags",
+--- a/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
++++ b/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
+@@ -10,6 +10,7 @@
+ #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
+ #include "chrome/browser/glic/public/service/glic_instance_coordinator.h"
+ #include "chrome/common/buildflags.h"
++#include "components/argentum/foreground_switches/foreground_switches.h"
+ #include "components/performance_manager/graph/page_node_impl.h"
+ #include "components/performance_manager/public/decorators/page_live_state_decorator.h"
+ #include "components/performance_manager/public/graph/node_data_describer_registry.h"
+@@ -212,6 +213,13 @@
+     return CanDiscardResult::kEligible;
+   }
+ 
++  if (argentum::IsAllTabsForegroundEnabled()) {
++    if (cannot_discard_reasons) {
++      cannot_discard_reasons->push_back(CannotDiscardReason::kVisible);
++    }
++    return CanDiscardResult::kProtected;
++  }
++
+   auto add_reason = [&](CannotDiscardReason reason) {
+     if (cannot_discard_reasons) {
+       cannot_discard_reasons->push_back(reason);
+--- a/components/performance_manager/BUILD.gn
++++ b/components/performance_manager/BUILD.gn
+@@ -316,6 +316,7 @@
+   ]
+ 
+   deps = [
++    "//components/argentum/foreground_switches",
+     "//components/content_settings/core/common",
+     "//components/guest_view/buildflags",
+     "//components/memory_pressure",
+--- a/components/performance_manager/freezing/freezing_policy.cc
++++ b/components/performance_manager/freezing/freezing_policy.cc
+@@ -22,6 +22,7 @@
+ #include "base/system/sys_info.h"
+ #include "base/timer/timer.h"
+ #include "build/build_config.h"
++#include "components/argentum/foreground_switches/foreground_switches.h"
+ #include "components/performance_manager/graph/page_node_impl.h"
+ #include "components/performance_manager/public/features.h"
+ #include "components/performance_manager/public/freezing/cannot_freeze_reason.h"
+@@ -444,6 +445,9 @@
+     const PageNode* page_node,
+     base::LiveTicks now,
+     base::flat_set<raw_ptr<const PageNode>>* connected_pages_out) {
++  if (argentum::IsAllTabsForegroundEnabled()) {
++    return;
++  }
+   const base::flat_set<raw_ptr<const PageNode>> connected_pages =
+       GetConnectedPages(page_node);
+ 
+--- a/components/performance_manager/user_tuning/prefs.cc
++++ b/components/performance_manager/user_tuning/prefs.cc
+@@ -12,6 +12,7 @@
+ 
+ #include "base/json/values_util.h"
+ #include "base/values.h"
++#include "components/argentum/foreground_switches/foreground_switches.h"
+ #include "components/performance_manager/public/features.h"
+ #include "components/pref_registry/pref_registry_syncable.h"
+ #include "components/prefs/pref_registry_simple.h"
+@@ -20,7 +21,8 @@
+ namespace performance_manager::user_tuning::prefs {
+ 
+ bool IsForceForegroundPriorityForAllTabsEnabled(PrefService* pref_service) {
+-  return base::FeatureList::IsEnabled(
++  return argentum::IsAllTabsForegroundEnabled() ||
++         base::FeatureList::IsEnabled(
+              features::kForceForegroundPriorityForAllTabs) ||
+          (pref_service &&
+           pref_service->GetBoolean(kForceForegroundPriorityForAllTabs));
+@@ -38,10 +40,10 @@
+       static_cast<int>(MemorySaverModeAggressiveness::kMedium));
+   registry->RegisterIntegerPref(
+       kBatterySaverModeState,
+-      static_cast<int>(BatterySaverModeState::kEnabledBelowThreshold));
++      static_cast<int>(BatterySaverModeState::kDisabled));
+   registry->RegisterTimePref(kLastBatteryUseTimestamp, base::Time());
+   registry->RegisterBooleanPref(kDiscardRingTreatmentEnabled, true);
+-  registry->RegisterBooleanPref(kTabFreezingEnabled, true);
++  registry->RegisterBooleanPref(kTabFreezingEnabled, false);
+   registry->RegisterBooleanPref(kPerformanceInterventionNotificationEnabled,
+                                 true);
+   registry->RegisterTimePref(kPerformanceInterventionNotificationLastShown,

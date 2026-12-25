@@ -1,0 +1,102 @@
+--- a/content/browser/renderer_host/render_widget_host_impl.cc
++++ b/content/browser/renderer_host/render_widget_host_impl.cc
+@@ -45,6 +45,7 @@
+ #include "cc/input/browser_controls_offset_tag_modifications.h"
+ #include "cc/trees/browser_controls_params.h"
+ #include "cc/trees/render_frame_metadata.h"
++#include "components/argentum/foreground_switches/foreground_switches.h"
+ #include "components/input/dispatch_to_renderer_callback.h"
+ #include "components/input/features.h"
+ #include "components/input/input_constants.h"
+@@ -508,6 +509,10 @@
+               base::Unretained(this)));
+   agent_scheduling_group_->GetProcess()->AddPriorityClient(this);
+ 
++  if (argentum::IsAllTabsForegroundEnabled()) {
++    focus_emulation_enabled_ = true;
++  }
++
+   SetupRenderInputRouter();
+   if (!frame_tree || !frame_tree->is_primary()) {
+     // We are preserving the old behavior for non-primary frames because the
+@@ -833,6 +838,12 @@
+   // so we run them here after we set it.
+   SendScreenRects();
+   SynchronizeVisualProperties();
++
++  if (argentum::IsAllTabsForegroundEnabled() && for_frame_widget &&
++      owner_delegate_ && frame_tree_ && !frame_tree_->is_prerendering()) {
++    SetActive(true);
++    SetPageFocus(true);
++  }
+ }
+ 
+ void RenderWidgetHostImpl::Init() {
+@@ -1470,6 +1481,9 @@
+ }
+ 
+ void RenderWidgetHostImpl::Blur() {
++  if (argentum::IsAllTabsForegroundEnabled()) {
++    return;
++  }
+   // TODO(crbug.com/40505391): This sends it to the main frame RenderWidgetHost
+   // should it be going to the local root instead?
+   RenderWidgetHostImpl* focused_widget =
+@@ -1502,6 +1516,12 @@
+ }
+ 
+ void RenderWidgetHostImpl::SetPageFocus(bool focused) {
++  if (!focused && argentum::IsAllTabsForegroundEnabled()) {
++    if (is_focused_ && is_active_) {
++      return;
++    }
++    focused = true;
++  }
+   OPTIONAL_TRACE_EVENT1("content", "RenderWidgetHostImpl::SetPageFocus",
+                         "is_focused", focused);
+   is_focused_ = focused;
+@@ -1571,6 +1591,9 @@
+ }
+ 
+ void RenderWidgetHostImpl::SetActive(bool active) {
++  if (!active && argentum::IsAllTabsForegroundEnabled()) {
++    active = true;
++  }
+   is_active_ = active;
+   if (blink_frame_widget_) {
+     blink_frame_widget_->SetActive(active);
+--- a/third_party/blink/renderer/core/BUILD.gn
++++ b/third_party/blink/renderer/core/BUILD.gn
+@@ -412,6 +412,7 @@
+     ":xml_ffi",
+     "//base",
+     "//components/argentum:mask_config",
++    "//components/argentum/foreground_switches",
+     "//components/paint_preview/common",
+     "//components/performance_manager/public/mojom:mojom_blink",
+     "//components/shared_highlighting/core/common",
+--- a/third_party/blink/renderer/core/page/focus_controller.cc
++++ b/third_party/blink/renderer/core/page/focus_controller.cc
+@@ -31,6 +31,7 @@
+ #include <ranges>
+ 
+ #include "base/memory/stack_allocated.h"
++#include "components/argentum/foreground_switches/foreground_switches.h"
+ #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
+ #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
+ #include "third_party/blink/renderer/core/dom/column_pseudo_element.h"
+@@ -2007,6 +2008,14 @@
+ }
+ 
+ bool FocusController::IsDocumentFocused(const Document& document) const {
++  // The browser focuses every page in foreground mode, but that message can
++  // arrive after the first scripts have run.
++  if (!IsFocused() && document.IsInOutermostMainFrame() &&
++      !document.IsPrerendering() && argentum::IsAllTabsForegroundEnabled()) {
++    return !focused_frame_ ||
++           focused_frame_->Tree().IsDescendantOf(document.GetFrame());
++  }
++
+   if (!IsActive()) {
+     return false;
+   }
