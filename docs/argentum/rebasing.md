@@ -16,6 +16,7 @@ Branching model, squashable feature branch registry, and procedures for syncing 
 4. **Foreground Tabs (`feat/foreground-tabs`)**: C++ patches keeping all tabs visible, focused, unthrottled, undiscarded, and preventing OS window focus stealing (`argentum/patches/foreground-tabs/`), foreground-tab TDD mock page and E2E suite (`argentum/go/`), and documentation (`docs/argentum/foreground-tabs.md`).
 5. **Bundled MCP Server (`feat/mcp-server`)**: C++ `ControlBridge` (`ARGENTUM_CDP_PIPE=1`, `ARGENTUM_CONTROL_SOCKET`, Tab Groups, Pointer Lock, Viz WebM VP9/AV1, pre-mute `AudioLoopback`) under `argentum/patches/mcp/`, pure-Go MCP server/client, multi-agent isolation, game-grade input, and hermetic MCP E2E suites (`argentum/go/`), and documentation (`docs/argentum/mcp.md`).
 6. **Project Documentation (`docs/project-docs`)**: Top-level README positioning, competitor comparisons, human-use trade-offs, build guide, and architecture/agent documentation sync (`README.md`, `AGENTS.md`, `docs/argentum/building.md`, `docs/argentum/architecture.md`, `docs/argentum/rebasing.md`).
+7. **Project Configs (`feat/configs`)**: Per-project `argentum.json`/`argentum.yaml` files replacing launcher flags, with separate logins, spoofing, and headless screen per project (`argentum/go/internal/project/`, `argentum/go/cmd/argentum/project.go`), and documentation (`docs/argentum/configs.md`).
 
 ## Rules
 
@@ -65,7 +66,7 @@ Branching model, squashable feature branch registry, and procedures for syncing 
 2. **Publish the rebased stack atomically**:
 
    ```sh
-   git push --atomic --force-with-lease origin master main docs/rebrand-argentum feat/build-environment feat/stealth feat/foreground-tabs feat/mcp-server docs/project-docs
+   git push --atomic --force-with-lease origin master main docs/rebrand-argentum feat/build-environment feat/stealth feat/foreground-tabs feat/mcp-server docs/project-docs feat/configs
    ```
 
 3. **Manual fallback**: Configure `upstream` (`https://github.com/ungoogled-software/ungoogled-chromium.git`), fast-forward `master` (`git merge --ff-only upstream/master`), rebase each branch in squash order, rebuild `main` with `uv run ./scripts/rebuild_main_squash.py --restack`, and run `uv run ./scripts/check_squash_stack.py`.
