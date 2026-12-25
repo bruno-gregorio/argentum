@@ -1,0 +1,215 @@
+--- a/third_party/blink/renderer/platform/fonts/font_cache.h
++++ b/third_party/blink/renderer/platform/fonts/font_cache.h
+@@ -121,6 +121,7 @@
+   // ... are available locally. Only returns true if family name matches.
+   bool IsPlatformFamilyMatchAvailable(const FontDescription&,
+                                       const AtomicString& family);
++  static bool IsFamilyAllowedByMaskConfig(const AtomicString& family);
+ 
+   // Should be used in determining whether the <abc> argument to local in
+   // @font-face { ... src: local(<abc>) } are available locally, which should
+--- a/third_party/blink/renderer/platform/fonts/font_cache.cc
++++ b/third_party/blink/renderer/platform/fonts/font_cache.cc
+@@ -40,11 +40,13 @@
+ #include "base/notreached.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/strings/escape.h"
++#include "base/strings/string_util.h"
+ #include "base/system/sys_info.h"
+ #include "base/timer/elapsed_timer.h"
+ #include "base/trace_event/process_memory_dump.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#include "components/argentum/mask_config.h"
+ #include "skia/ext/font_utils.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/platform/platform.h"
+@@ -196,9 +198,38 @@
+   return font_data_cache_.Get(platform_data, subpixel_ascent_descent);
+ }
+ 
++// static
++bool FontCache::IsFamilyAllowedByMaskConfig(const AtomicString& family) {
++  const auto& cfg = argentum::GetMaskConfig();
++  if (!cfg.enabled || cfg.fonts.allowlist.empty() || family.empty()) {
++    return true;
++  }
++  const std::string utf8 = family.Utf8();
++  static constexpr const char* kGenericKeywords[] = {
++      "sans-serif",   "serif",           "monospace",         "cursive",
++      "fantasy",      "system-ui",       "math",              "emoji",
++      "fangsong",     "ui-sans-serif",   "ui-serif",          "ui-monospace",
++      "ui-rounded",   "-webkit-standard","-webkit-body",      "-webkit-pictograph",
++  };
++  for (const char* generic : kGenericKeywords) {
++    if (base::EqualsCaseInsensitiveASCII(utf8, generic)) {
++      return true;
++    }
++  }
++  for (const std::string& allowed : cfg.fonts.allowlist) {
++    if (base::EqualsCaseInsensitiveASCII(utf8, allowed)) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ bool FontCache::IsPlatformFamilyMatchAvailable(
+     const FontDescription& font_description,
+     const AtomicString& family) {
++  if (!IsFamilyAllowedByMaskConfig(family)) {
++    return false;
++  }
+   return GetFontPlatformData(
+       font_description,
+       FontFaceCreationParams(AdjustFamilyNameToAvoidUnsupportedFonts(family)),
+--- a/third_party/blink/renderer/platform/fonts/font_fallback_list.cc
++++ b/third_party/blink/renderer/platform/fonts/font_fallback_list.cc
+@@ -154,7 +154,9 @@
+     family_index_++;
+     if (!font_selector_) {
+       // Don't query system fonts for empty font family name.
+-      if (!curr_family->FamilyName().empty()) {
++      if (!curr_family->FamilyName().empty() &&
++          (curr_family->FamilyIsGeneric() ||
++           FontCache::IsFamilyAllowedByMaskConfig(curr_family->FamilyName()))) {
+         if (auto* result = FontCache::Get().GetFontData(
+                 font_description, curr_family->FamilyName())) {
+           return result;
+@@ -166,7 +168,9 @@
+     const FontData* result =
+         font_selector_->GetFontData(font_description, *curr_family);
+     // Don't query system fonts for empty font family name.
+-    if (!result && !curr_family->FamilyName().empty()) {
++    if (!result && !curr_family->FamilyName().empty() &&
++        (curr_family->FamilyIsGeneric() ||
++         FontCache::IsFamilyAllowedByMaskConfig(curr_family->FamilyName()))) {
+       result = FontCache::Get().GetFontData(font_description,
+                                             curr_family->FamilyName());
+     }
+--- a/third_party/blink/renderer/core/css/css_font_selector.cc
++++ b/third_party/blink/renderer/core/css/css_font_selector.cc
+@@ -242,6 +242,9 @@
+             font_face_cache_->Get(request_description, family_name)) {
+       return face->GetFontData(request_description);
+     }
++    if (!FontCache::IsFamilyAllowedByMaskConfig(family_name)) {
++      return nullptr;
++    }
+   }
+ 
+   // Try to return the correct font based off our settings, in case we were
+--- a/third_party/blink/renderer/modules/mediastream/BUILD.gn
++++ b/third_party/blink/renderer/modules/mediastream/BUILD.gn
+@@ -137,6 +137,7 @@
+   ]
+   deps = [
+     "//build:chromecast_buildflags",
++    "//components/argentum:mask_config",
+     "//media/capture/mojom:image_capture_blink",
+     "//media/webrtc",
+     "//services/viz/public/cpp/gpu",
+--- a/third_party/blink/renderer/modules/mediastream/media_devices.cc
++++ b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+@@ -14,6 +14,7 @@
+ #include "base/strings/stringprintf.h"
+ #include "base/uuid.h"
+ #include "build/build_config.h"
++#include "components/argentum/mask_config.h"
+ #include "media/base/media_permission.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+@@ -523,6 +524,39 @@
+     return ScriptPromise<IDLSequence<MediaDeviceInfo>>();
+   }
+ 
++  const auto& mask_cfg = argentum::GetMaskConfig();
++  if (mask_cfg.enabled && !mask_cfg.media_devices.empty()) {
++    MediaDeviceInfoVector media_devices;
++    for (const auto& dev : mask_cfg.media_devices) {
++      mojom::blink::MediaDeviceType device_type;
++      if (dev.kind == "audioinput") {
++        device_type = mojom::blink::MediaDeviceType::kMediaAudioInput;
++      } else if (dev.kind == "audiooutput") {
++        device_type = mojom::blink::MediaDeviceType::kMediaAudioOutput;
++      } else if (dev.kind == "videoinput") {
++        device_type = mojom::blink::MediaDeviceType::kMediaVideoInput;
++      } else {
++        continue;
++      }
++      String device_id = String::FromUtf8(dev.device_id);
++      String label = String::FromUtf8(dev.label);
++      String group_id = String::FromUtf8(dev.group_id);
++      if (device_type == mojom::blink::MediaDeviceType::kMediaAudioInput ||
++          device_type == mojom::blink::MediaDeviceType::kMediaVideoInput) {
++        media_devices.push_back(MakeGarbageCollected<InputDeviceInfo>(
++            device_id, label, group_id, device_type));
++      } else {
++        media_devices.push_back(MakeGarbageCollected<MediaDeviceInfo>(
++            device_id, label, group_id, device_type));
++      }
++    }
++    auto* resolver = MakeGarbageCollected<
++        ScriptPromiseResolver<IDLSequence<MediaDeviceInfo>>>(script_state);
++    auto promise = resolver->Promise();
++    resolver->Resolve(media_devices);
++    return promise;
++  }
++
+   auto tracer = std::make_unique<ScopedMediaStreamTracer>(
+       "MediaDevices.EnumerateDevices");
+   auto* result_tracker = MakeGarbageCollected<ScriptPromiseResolverWithTracker<
+--- a/third_party/blink/renderer/modules/speech/BUILD.gn
++++ b/third_party/blink/renderer/modules/speech/BUILD.gn
+@@ -40,6 +40,7 @@
+   ]
+ 
+   deps = [
++    "//components/argentum:mask_config",
+     "//media",
+     "//media/mojo/mojom:speech_recognition_audio_forwarder_blink",
+     "//third_party/blink/renderer/modules/mediastream",
+--- a/third_party/blink/renderer/modules/speech/speech_synthesis.cc
++++ b/third_party/blink/renderer/modules/speech/speech_synthesis.cc
+@@ -28,6 +28,7 @@
+ #include <tuple>
+ 
+ #include "build/build_config.h"
++#include "components/argentum/mask_config.h"
+ #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/platform/platform.h"
+@@ -84,6 +85,10 @@
+ 
+ void SpeechSynthesis::OnSetVoiceList(
+     Vector<mojom::blink::SpeechSynthesisVoicePtr> mojom_voices) {
++  const auto& mask_cfg = argentum::GetMaskConfig();
++  if (mask_cfg.enabled && !mask_cfg.voices.empty()) {
++    return;
++  }
+   voice_list_.clear();
+   for (auto& mojom_voice : mojom_voices) {
+     voice_list_.push_back(
+@@ -93,6 +98,22 @@
+ }
+ 
+ const HeapVector<Member<SpeechSynthesisVoice>>& SpeechSynthesis::getVoices() {
++  const auto& mask_cfg = argentum::GetMaskConfig();
++  if (mask_cfg.enabled && !mask_cfg.voices.empty()) {
++    if (voice_list_.empty()) {
++      for (const auto& v : mask_cfg.voices) {
++        auto mojom_voice = mojom::blink::SpeechSynthesisVoice::New();
++        mojom_voice->voice_uri = String::FromUtf8(v.name);
++        mojom_voice->name = String::FromUtf8(v.name);
++        mojom_voice->lang = String::FromUtf8(v.lang);
++        mojom_voice->is_local_service = v.local_service;
++        mojom_voice->is_default = v.is_default;
++        voice_list_.push_back(
++            MakeGarbageCollected<SpeechSynthesisVoice>(std::move(mojom_voice)));
++      }
++    }
++    return voice_list_;
++  }
+   // Kick off initialization here to ensure voice list gets populated.
+   std::ignore = TryEnsureMojomSynthesis();
+   return voice_list_;

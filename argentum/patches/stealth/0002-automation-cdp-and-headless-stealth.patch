@@ -1,0 +1,188 @@
+--- a/third_party/blink/renderer/core/frame/navigator.cc
++++ b/third_party/blink/renderer/core/frame/navigator.cc
+@@ -79,12 +79,7 @@
+ }
+ 
+ bool Navigator::webdriver() const {
+-  if (RuntimeEnabledFeatures::AutomationControlledEnabled())
+-    return true;
+-
+-  bool automation_enabled = false;
+-  probe::ApplyAutomationOverride(GetExecutionContext(), automation_enabled);
+-  return automation_enabled;
++  return false;
+ }
+ 
+ String Navigator::GetAcceptLanguages() {
+--- a/v8/src/inspector/value-mirror.cc
++++ b/v8/src/inspector/value-mirror.cc
+@@ -333,6 +333,9 @@
+                                            v8::Local<v8::Object> object,
+                                            v8::Local<v8::String> name) {
+   v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  if (v8::debug::SideEffectCheckScope::IsActive(isolate)) {
++    return v8::MaybeLocal<v8::Value>();
++  }
+   v8::TryCatch tryCatch(isolate);
+   v8::MicrotasksScope microtasksScope(context,
+                                       v8::MicrotasksScope::kDoNotRunMicrotasks);
+--- a/v8/src/inspector/v8-console-message.cc
++++ b/v8/src/inspector/v8-console-message.cc
+@@ -75,9 +75,23 @@
+  public:
+   static String16 toString(v8::Local<v8::Value> value,
+                            v8::Local<v8::Context> context) {
+-    V8ValueStringBuilder builder(context);
+-    if (!builder.append(value)) return String16();
+-    return builder.toString();
++    v8::Isolate* isolate = v8::Isolate::GetCurrent();
++    v8::TryCatch outer_try_catch(isolate);
++    String16 out;
++    bool ok = false;
++    {
++      v8::debug::SideEffectCheckScope side_effect_check(isolate);
++      V8ValueStringBuilder builder(context);
++      if (builder.append(value)) {
++        out = builder.toString();
++        ok = true;
++      }
++    }
++    if (outer_try_catch.HasCaught()) {
++      outer_try_catch.Reset();
++      return String16();
++    }
++    return ok ? out : String16();
+   }
+ 
+  private:
+@@ -281,51 +295,62 @@
+   // the pending termination exception.
+   if (isolate->IsExecutionTerminating()) return nullptr;
+   v8::HandleScope handles(isolate);
++  v8::TryCatch outer_try_catch(isolate);
+   v8::Local<v8::Context> context = inspectedContext->context();
++  // Runtime.enable replays stored messages while no context is entered, and
++  // SideEffectCheckScope needs one.
++  v8::Context::Scope context_scope(context);
+ 
+   auto args =
+       std::make_unique<protocol::Array<protocol::Runtime::RemoteObject>>();
+ 
+-  v8::Local<v8::Value> value = m_arguments[0]->Get(isolate);
+-  if (value->IsObject() && m_type == ConsoleAPIType::kTable &&
+-      generatePreview) {
+-    v8::MaybeLocal<v8::Array> columns;
+-    if (m_arguments.size() > 1) {
+-      v8::Local<v8::Value> secondArgument = m_arguments[1]->Get(isolate);
+-      if (secondArgument->IsArray()) {
+-        columns = secondArgument.As<v8::Array>();
+-      } else if (secondArgument->IsString()) {
+-        v8::TryCatch tryCatch(isolate);
+-        v8::Local<v8::Array> array = v8::Array::New(isolate);
+-        if (array->Set(context, 0, secondArgument).IsJust()) {
+-          columns = array;
++  {
++    v8::debug::SideEffectCheckScope side_effect_check(isolate);
++    v8::Local<v8::Value> value = m_arguments[0]->Get(isolate);
++    if (value->IsObject() && m_type == ConsoleAPIType::kTable &&
++        generatePreview) {
++      v8::MaybeLocal<v8::Array> columns;
++      if (m_arguments.size() > 1) {
++        v8::Local<v8::Value> secondArgument = m_arguments[1]->Get(isolate);
++        if (secondArgument->IsArray()) {
++          columns = secondArgument.As<v8::Array>();
++        } else if (secondArgument->IsString()) {
++          v8::TryCatch tryCatch(isolate);
++          v8::Local<v8::Array> array = v8::Array::New(isolate);
++          if (array->Set(context, 0, secondArgument).IsJust()) {
++            columns = array;
++          }
++          if (tryCatch.HasTerminated()) return nullptr;
+         }
+-        if (tryCatch.HasTerminated()) return nullptr;
+       }
+-    }
+-    std::unique_ptr<protocol::Runtime::RemoteObject> wrapped =
+-        session->wrapTable(context, value.As<v8::Object>(), columns);
+-    inspectedContext = inspector->getContext(contextGroupId, contextId);
+-    if (!inspectedContext) return nullptr;
+-    if (wrapped) {
+-      args->emplace_back(std::move(wrapped));
+-    } else {
+-      args = nullptr;
+-    }
+-  } else {
+-    for (size_t i = 0; i < m_arguments.size(); ++i) {
+       std::unique_ptr<protocol::Runtime::RemoteObject> wrapped =
+-          session->wrapObject(context, m_arguments[i]->Get(isolate), "console",
+-                              generatePreview);
++          session->wrapTable(context, value.As<v8::Object>(), columns);
+       inspectedContext = inspector->getContext(contextGroupId, contextId);
+       if (!inspectedContext) return nullptr;
+-      if (!wrapped) {
++      if (wrapped) {
++        args->emplace_back(std::move(wrapped));
++      } else {
+         args = nullptr;
+-        break;
+       }
+-      args->emplace_back(std::move(wrapped));
++    } else {
++      for (size_t i = 0; i < m_arguments.size(); ++i) {
++        std::unique_ptr<protocol::Runtime::RemoteObject> wrapped =
++            session->wrapObject(context, m_arguments[i]->Get(isolate),
++                                "console", generatePreview);
++        inspectedContext = inspector->getContext(contextGroupId, contextId);
++        if (!inspectedContext) return nullptr;
++        if (!wrapped) {
++          args = nullptr;
++          break;
++        }
++        args->emplace_back(std::move(wrapped));
++      }
+     }
+   }
++  if (outer_try_catch.HasCaught()) {
++    outer_try_catch.Reset();
++    return nullptr;
++  }
+   return args;
+ }
+ 
+--- a/chrome/renderer/loadtimes_bindings.cc
++++ b/chrome/renderer/loadtimes_bindings.cc
+@@ -161,6 +161,12 @@
+   if (v8::Function::New(context, CSICallback, wrapper).ToLocal(&csi_func)) {
+     chrome->Set(context, gin::StringToV8(isolate, "csi"), csi_func).Check();
+   }
++
++  v8::Local<v8::String> runtime_key = gin::StringToV8(isolate, "runtime");
++  if (!chrome->Has(context, runtime_key).FromMaybe(false)) {
++    v8::Local<v8::Object> runtime_obj = v8::Object::New(isolate);
++    chrome->Set(context, runtime_key, runtime_obj).Check();
++  }
+ }
+ 
+ LoadTimesBindings::LoadTimesBindings() = default;
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -1720,6 +1720,9 @@
+     height = static_cast<int>(lroundf(
+         height * chrome_client.GetScreenInfo(*frame).text_scale_multiplier));
+   }
++  if (height <= 0) {
++    return innerHeight();
++  }
+   return height;
+ }
+ 
+@@ -1752,6 +1755,9 @@
+     width = static_cast<int>(lroundf(
+         width * chrome_client.GetScreenInfo(*frame).text_scale_multiplier));
+   }
++  if (width <= 0) {
++    return innerWidth();
++  }
+   return width;
+ }
+ 
