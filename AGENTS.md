@@ -7,10 +7,15 @@ Agent instructions for Argentum, a downstream fork of [`ungoogled-chromium`](htt
 - Never commit, merge, or cherry-pick directly onto `master` or `main` (and never bypass `.githooks/` with `--no-verify`). `master` strictly mirrors upstream `ungoogled-chromium`.
 - `main` holds strictly one squashed commit per registered feature branch above `master`, regenerated exclusively via `uv run ./scripts/rebuild_main_squash.py --restack`; develop on the owning feature branch and enable tracked hooks via `uv run ./scripts/install_git_hooks.py` (blocks direct `main`/`master` commits, cross-branch merge conflicts, and Chromium patch conflicts).
 - Keep diffs minimal and additive; prefer new files over editing upstream-owned files.
-- Do not edit upstream-owned files (`docs/*.md`, `.github/`, `CODEOWNERS`, `LICENSE`, `utils/`, `devutils/`, `patches/core/`, `patches/extra/`, `patches/upstream-fixes/`) unless explicitly requested.
-- Only `README.md` and `SUPPORT.md` intentionally override upstream root files.
+- Do not edit upstream-owned files (`docs/*.md`, `LICENSE`, `utils/`, `devutils/`, `patches/core/`, `patches/extra/`, `patches/upstream-fixes/`) unless explicitly requested.
+- `README.md`, `SUPPORT.md`, `.gitignore`, `CODEOWNERS`, and `.github/` are Argentum-owned overrides (`shell.nix` and `.requirements.txt` are intentionally removed).
 - Place Argentum docs in `docs/argentum/` and layer future patches/config additively after upstream patches.
 - Keep feature-branch commits small, atomic, and separated by concern, and register new squashable branches in `docs/argentum/rebasing.md`.
+
+## Environment Rules
+
+- Run all Python scripts, tests, linters, and tools through `uv` (`uv run ...`), never raw `python`, `python3`, or `pip`.
+- Target the Ubuntu 24.04 Podman build container (`scripts/container.sh`) for consistent Linux builds.
 
 ## Base Version
 
@@ -28,6 +33,10 @@ Query [docs/argentum/rebasing.md](docs/argentum/rebasing.md) for the `master`/`m
 ## Validation & Contributing
 
 Query [docs/argentum/contributing.md](docs/argentum/contributing.md) for local validation commands (`validate_config.py`, `check_all_code.sh`, `validate_patches.py`) and PR/branch conventions.
+
+## Build Environment
+
+Query [docs/argentum/environment.md](docs/argentum/environment.md) for `uv` usage, the Podman Ubuntu 24.04 build container (`Containerfile`, `scripts/container.sh`), and AppImage packaging (`scripts/package_appimage.py`).
 
 ## Branding
 

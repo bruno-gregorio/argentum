@@ -11,3 +11,7 @@ __pycache__/
 
 # Ignore optional build / cache directory
 /build
+
+# Argentum uv virtual environment
+/.venv
+/.pytest_cache

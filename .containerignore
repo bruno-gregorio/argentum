@@ -1,0 +1,8 @@
+.git
+.venv
+build
+__pycache__
+*.py[cod]
+.coverage
+.DS_Store
+
